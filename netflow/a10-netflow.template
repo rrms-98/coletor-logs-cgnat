@@ -1,0 +1,18 @@
+netflow monitor {{MONITOR}}
+  disable-log-by-destination
+    tcp port 123
+    tcp port 135 to 139
+    tcp port 445
+    udp port 53
+    udp port 123
+    udp port 135 to 139
+    udp port 445
+    icmp
+    ip 192.168.0.0/16
+    ip 10.0.0.0/8
+    ip 172.16.0.0/12
+    ip6 ::/0
+  record port-batch-v2-nat44 both
+  destination {{COLLECTOR_IP}} {{PORT}}
+  source-address ip {{SOURCE_IP}}
+  {{RESEND_TEMPLATE}}

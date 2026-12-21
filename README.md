@@ -1,0 +1,41 @@
+# Coletor de Logs CGNAT – A10 Thunder
+
+Coletor NetFlow v9/IPFIX para guarda dos logs de CGNAT (alocação de blocos de portas) exigida pelo
+Marco Civil da Internet, com consulta rápida para atendimento a ofícios judiciais:
+
+```bash
+show ip 203.0.113.214 -port 8000 -date 21/12/2026 -hora 13:30:00 -fuso UTC
+```
+
+O comando responde **qual IP privado usava aquele IP público e porta no instante pedido**, procurando o
+último evento de alocação/liberação do bloco em toda a guarda, confirmando pelo evento seguinte e
+verificando se houve lacuna de coleta no intervalo.
+
+## Recursos
+
+- Coletor `nfcapd` (nfdump 1.7) em Docker, rotação horária, compressão LZ4, vários A10 (ativo/standby)
+- Gerenciador de equipamentos `netflow-hosts` (menu, comandos e apelidos em português, TAB completion)
+- Firewall nftables liberando só os exportadores cadastrados
+- Retenção configurável, backup incremental com SHA-256 e restauração
+- Diagnóstico completo (`netflow-diagnostics`), consultas avançadas (`netflow-query`)
+- Configuração NetFlow do A10 gerada ao cadastrar o equipamento
+
+## Estrutura
+
+| Caminho | Conteúdo |
+|---|---|
+| `netflow/` | código: instalador, Docker, scripts, completion |
+| `netflow/README.md` | documentação técnica dos comandos |
+| `Guia-Operadores-CGNAT.pdf` | guia resumido para operadores |
+| `tools/gerar_guia_pdf.py` | gera o guia em PDF (reportlab) |
+
+## Instalação (Debian 13 com Docker)
+
+```bash
+git clone <este repositório> && cd <repositório>/netflow
+sudo bash install.sh            # cria /opt/netflow, .env, timers e sobe o coletor
+sudo netflow-hosts add          # cadastra o A10 e mostra a configuração para colar nele
+```
+
+Todos os IPs, nomes de equipamentos e assinantes nos exemplos são fictícios
+(faixas de documentação 192.0.2.0/24 e 203.0.113.0/24).

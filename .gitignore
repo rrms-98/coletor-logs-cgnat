@@ -1,0 +1,21 @@
+# configuração local e segredos
+.env
+.env.*
+!env.example
+*.bak
+*.bak-*
+
+# dados e capturas
+data/
+backups/
+archive/
+cache/
+pcap/
+*.pcap
+*.log
+
+# ferramenta de exportação (contém o mapa de valores reais)
+tools/exportar_github.py
+
+__pycache__/
+*.pyc
