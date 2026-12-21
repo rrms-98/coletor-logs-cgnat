@@ -161,8 +161,8 @@ HORÁRIO (recebido)       EVENTO     ORIGEM (privado)  PÚBLICO / BLOCO
 - Os dados da **hora corrente** só ficam disponíveis após a virada da hora.
 - `--top-destination`, `--top-conversations`, `--protocols`, `--ports`, `--between` e filtros por
   destino/protocolo/bytes só fazem sentido com exportadores de **NetFlow de tráfego**: o log de blocos do
-  A10 não tem destino, protocolo nem bytes. Para esses exportadores, `--time-filter` filtra pelo horário
-  do fluxo.
+  A10 não tem destino, protocolo nem bytes; nesse caso o comando avisa e sugere alternativas, em vez de
+  mostrar uma tabela vazia. Para exportadores de tráfego, `--time-filter` filtra pelo horário do fluxo.
 
 ### CGNAT – atendimento a ofícios (`cgnat` / `show`)
 

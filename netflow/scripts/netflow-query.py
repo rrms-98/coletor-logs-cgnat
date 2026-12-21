@@ -100,6 +100,30 @@ def nfdump_aggregate(host, start, end, extra, filt=None, time_filter=False):
     return L.run(cmd, capture=False, timeout=3600).returncode
 
 
+def has_traffic(host, start, end):
+    """True se o host tem no período algum registro com destino (NetFlow de tráfego).
+
+    O log de blocos de portas do A10 (CGNAT) não tem destino, protocolo nem bytes."""
+    sel = selection(host, start, end)
+    if sel is None:
+        return False
+    r = L.run(["docker", "exec", L.CONTAINER, "nfdump", *sel, "-q", "-c", "1", "-o", "fmt:%da",
+               "not dst ip 0.0.0.0"], timeout=600)
+    if r.returncode != 0:
+        return False
+    for x in r.stdout.splitlines():  # o nfdump escreve "No matching flows" quando não há resultado
+        try:
+            if ipaddress.ip_address(x.strip()).packed.strip(b"\0"):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+TRAFFIC_ONLY = {"top_destination": "--top-destination", "top_conversations": "--top-conversations",
+                "protocols": "--protocols", "ports": "--ports", "between": "--between"}
+
+
 def fetch(host, start, end, filt=None):
     """Registros do host no período (pelo horário de recebimento). None se não há arquivos."""
     sel = selection(host, start, end)
@@ -290,6 +314,23 @@ exportadores de NetFlow de tráfego (o log de blocos do A10 não tem destino, pr
             agg = ["-s", f"srcport/{o}", "-s", f"dstport/{o}", "-n", "20"]
         elif args.summary:
             agg = ["-I"]
+
+        # análises de tráfego não se aplicam ao log de blocos de portas do CGNAT
+        used = [flag for attr, flag in TRAFFIC_ONLY.items() if getattr(args, attr)]
+        if used:
+            traffic = [h for h in hosts if has_traffic(h, start, end)]
+            if not traffic:
+                print(f"{used[0]} não se aplica a {', '.join(hosts)}: no período os registros são eventos de "
+                      "alocação/liberação de blocos de portas do CGNAT,\nque não têm destino, protocolo, "
+                      "portas de destino nem bytes.\n\nAlternativas:\n"
+                      "  netflow-query HOST --last 24h --top-source 20     assinantes com mais eventos\n"
+                      "  netflow-query HOST --ip <IP_PRIVADO> --last 24h   histórico de um assinante\n"
+                      "  show ip <IP_PUBLICO> -port <PORTA> -date <DDMMAAAA> -hora <HH:MM:SS>   ofícios")
+                sys.exit(2)
+            skipped = [h for h in hosts if h not in traffic]
+            if skipped:
+                print(f"Ignorados (só eventos de CGNAT, sem dados de tráfego): {', '.join(skipped)}")
+            hosts = traffic
 
         last = data_end(hosts)
         rc = 0
