@@ -7,6 +7,8 @@ Marco Civil da Internet, com consulta rápida para atendimento a ofícios judici
 show ip 203.0.113.214 -port 8000 -date 21/12/2026 -hora 13:30:00 -fuso UTC
 ```
 
+![Exemplo do comando show (dados fictícios)](docs/show-exemplo.png)
+
 O comando responde **qual IP privado usava aquele IP público e porta no instante pedido**, procurando o
 último evento de alocação/liberação do bloco em toda a guarda, confirmando pelo evento seguinte e
 verificando se houve lacuna de coleta no intervalo.
