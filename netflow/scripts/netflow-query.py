@@ -32,7 +32,7 @@ NULL_IP = {"0.0.0.0", "::", ""}
 def parse_dur(s):
     m = DUR_RE.match(s or "")
     if not m:
-        raise ValueError(f"Duração inválida: {s!r} (use 30m, 1h, 24h, 7d)")
+        raise ValueError(f"duração inválida: {s!r}. Use número + m/h/d, ex.: 30m, 1h, 24h, 7d")
     n, u = int(m.group(1)), m.group(2)
     return timedelta(minutes=n) if u == "m" else timedelta(hours=n) if u == "h" else timedelta(days=n)
 
@@ -43,7 +43,7 @@ def parse_time(s):
             return datetime.strptime(s, fmt)
         except ValueError:
             pass
-    raise ValueError(f"Data/hora inválida: {s!r} (use 'AAAA-MM-DD HH:MM[:SS]')")
+    raise ValueError(f"data/hora inválida: {s!r}. Use AAAA-MM-DD HH:MM[:SS] entre aspas, ex.: \"2026-12-21 08:45:10\"")
 
 
 def files_in_range(host, start, end):
@@ -215,11 +215,34 @@ EXPORT_COLS = [("horario_recebido", lambda d: d["_t"].strftime("%Y-%m-%d %H:%M:%
 
 
 def ipfilter(ip):
-    return str(ipaddress.ip_address(ip))
+    try:
+        return str(ipaddress.ip_address(ip))
+    except ValueError:
+        raise ValueError(f"IP inválido: '{ip}' (ex.: 100.64.1.10 ou 203.0.113.10).")
+
+
+HINTS = {
+    "--last": "--last 24h   (30m, 1h, 24h, 7d)",
+    "--from": '--from "2026-12-21 08:00"',
+    "--to": '--to "2026-12-21 10:00"',
+    "--at": '--at "2026-12-21 08:45:10"',
+    "--window": "--window 30m",
+    "--ip": "--ip 100.64.1.10",
+    "--nat-ip": "--nat-ip 203.0.113.10",
+    "--nat-port": "--nat-port 40123",
+    "--between": "--between 100.64.1.10 100.64.1.11",
+    "--filter": '--filter "src ip 100.64.1.10"',
+    "--top-source": "--top-source 20",
+    "--top-destination": "--top-destination 20",
+    "--top-conversations": "--top-conversations 20",
+    "--export": "--export csv > saida.csv",
+    "--limit": "--limit 500",
+    "--order": "--order flows",
+}
 
 
 def main():
-    p = argparse.ArgumentParser(prog="netflow-query", description="Consultas NetFlow por equipamento (nfdump)",
+    p = L.Parser(prog="netflow-query", description="Consultas NetFlow por equipamento (nfdump)", hints=HINTS,
                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog="""
 exemplos (logs de CGNAT do A10):
   netflow-query a10-matriz --last 3h                         últimos registros (alocações/liberações)
@@ -269,10 +292,10 @@ exportadores de NetFlow de tráfego (o log de blocos do A10 não tem destino, pr
             hosts = known
         else:
             if not args.host:
-                p.error("informe o host (ou --all). Hosts: " + ", ".join(known))
+                p.error("informe o equipamento ou --all. Equipamentos: " + ", ".join(known))
             L.validate_name(args.host)
             if args.host not in known:
-                raise ValueError(f"Host '{args.host}' desconhecido. Hosts: {', '.join(known)}")
+                raise ValueError(f"equipamento desconhecido: '{args.host}'.{L._suggest(args.host, known)} Equipamentos: {', '.join(known)}")
             hosts = [args.host]
 
         now = datetime.now()
@@ -284,7 +307,7 @@ exportadores de NetFlow de tráfego (o log de blocos do A10 não tem destino, pr
         else:
             start, end = now - parse_dur(args.last or "1h"), now
         if start >= end:
-            raise ValueError("Período inválido (início >= fim).")
+            raise ValueError(f"período inválido: o início ({start:%d/%m/%Y %H:%M}) deve ser antes do fim ({end:%d/%m/%Y %H:%M}).")
 
         filt = None
         if args.nat_ip:
@@ -294,10 +317,10 @@ exportadores de NetFlow de tráfego (o log de blocos do A10 não tem destino, pr
         elif args.between:
             filt = f"host {ipfilter(args.between[0])} and host {ipfilter(args.between[1])}"
         if args.nat_port is not None and not 0 < args.nat_port < 65536:
-            raise ValueError("Porta inválida")
+            raise ValueError(f"porta inválida: {args.nat_port} (use 1 a 65535).")
         if args.filter:
             if any(ch in args.filter for ch in ";`$|&<>\n"):
-                raise ValueError("Caracteres não permitidos no filtro.")
+                raise ValueError("caracteres não permitidos no filtro (; ` $ | & < >).")
             filt = f"({filt}) and ({args.filter})" if filt else args.filter
 
         o = args.order

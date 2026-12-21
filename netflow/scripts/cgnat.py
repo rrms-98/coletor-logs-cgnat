@@ -47,28 +47,51 @@ FMT = "csv:" + ",".join("%" + f for f in FIELDS)
 LINE = "=" * 66
 
 
-def usage(msg=None):
+SYNTAX = "show ip <IP_PUBLICO> -port <PORTA> -date <DDMMAAAA> -hora <HH:MM:SS> [-fuso UTC]"
+EXAMPLE = "show ip 203.0.113.10 -port 40123 -date 21122026 -hora 13:30:00 -fuso UTC"
+OPT_EX = {"-port": "-port 40123", "-date": "-date 21122026  (ou 21/12/2026)", "-hora": "-hora 13:30:00",
+          "-fuso": "-fuso UTC  (ou -03, -04, America/Sao_Paulo)", "-janela": "-janela 30m",
+          "-host": "-host a10-cgnat01", "-csv": "-csv /root/oficio.csv"}
+
+
+def usage(msg=None, example=None):
     if msg:
-        print(f"ERRO: {msg}\n")
+        sys.stderr.write(f"ERRO: {msg}\n")
+        sys.stderr.write(f"  Exemplo: {example}\n" if example else f"  Uso:     {SYNTAX}\n  Exemplo: {EXAMPLE}\n")
+        sys.stderr.write("Ajuda: show -h\n")
+        sys.exit(2)
     print(__doc__.strip())
-    sys.exit(2 if msg else 0)
+    sys.exit(0)
 
 
 def parse_args(argv):
-    if not argv or argv[0] in ("-h", "--help", "help"):
+    if not argv or argv[0] in ("-h", "--help", "help", "ajuda"):
         usage()
-    if argv[0].lower() != "ip" or len(argv) < 2:
-        usage("sintaxe: cgnat ip <IP_PUBLICO> -date DDMMAAAA -hora HH:MM:SS [-port N]")
+    if argv[0].lower() != "ip":
+        usage(f"a consulta começa com 'ip <IP_PUBLICO>' (recebido: '{argv[0]}').")
+    if len(argv) < 2 or argv[1].startswith("-"):
+        usage("informe o IP público logo depois de 'ip'.")
     opts = {"ip": argv[1]}
     i = 2
     keys = {"-port": "port", "-porta": "port", "-date": "date", "-data": "date", "-hora": "hora",
             "-time": "hora", "-fuso": "fuso", "-tz": "fuso", "-janela": "janela", "-window": "janela",
             "-host": "host", "-csv": "csv"}
+    canon = {"port": "-port", "date": "-date", "hora": "-hora", "fuso": "-fuso", "janela": "-janela",
+             "host": "-host", "csv": "-csv"}
     while i < len(argv):
-        k = argv[i].lower().lstrip("-")
-        k = "-" + k
-        if k not in keys or i + 1 >= len(argv):
-            usage(f"opção inválida ou sem valor: {argv[i]}")
+        raw = argv[i]
+        k = "-" + raw.lower().lstrip("-")
+        if k not in keys:
+            import difflib
+            s = difflib.get_close_matches(k, list(keys), n=1, cutoff=0.5)
+            dica = f" Você quis dizer {canon[keys[s[0]]]}?" if s else ""
+            if not raw.startswith("-"):
+                usage(f"valor sem opção: '{raw}'. Cada valor vem depois da sua opção (ex.: -hora 13:30:00).")
+            usage(f"opção desconhecida: {raw}.{dica} Opções: {', '.join(canon.values())}")
+        name = canon[keys[k]]
+        if i + 1 >= len(argv) or (argv[i + 1].startswith("-") and argv[i + 1].lstrip("-").lower() in
+                                  {x.lstrip("-") for x in keys}):
+            usage(f"a opção {name} precisa de um valor.", OPT_EX.get(name))
         opts[keys[k]] = argv[i + 1]
         i += 2
     return opts
@@ -621,14 +644,14 @@ def main():
         try:
             nat_ip = str(ipaddress.ip_address(o["ip"]))
         except ValueError:
-            raise ValueError(f"IP inválido: {o['ip']!r}")
+            raise ValueError(f"IP público inválido: {o['ip']!r} (ex.: 203.0.113.10)")
         port = None
         if o.get("port"):
             port = to_int(o["port"])
             if port is None or not 0 < port < 65536:
-                raise ValueError(f"porta inválida: {o['port']}")
+                raise ValueError(f"porta inválida: {o['port']} (use 1 a 65535)")
         if "date" not in o or "hora" not in o:
-            raise ValueError("informe -date e -hora")
+            usage("faltando " + " e ".join(x for x, k in (("-date", "date"), ("-hora", "hora")) if k not in o) + ".")
         local_naive = datetime.combine(parse_date(o["date"]), parse_hora(o["hora"]))
         tz_vm = ZoneInfo(L.ENV.get("TZ", "America/Sao_Paulo")) if ZoneInfo else None
         tz_in = parse_tz(o.get("fuso"))

@@ -601,11 +601,20 @@ Exemplos:
 Detalhes de um comando: netflow-hosts <comando> -h""")
 
 
+HINTS = {
+    "--name": "--name a10-pop2   (minúsculas, números e hífen)",
+    "--ip": "--ip 10.0.0.60   (IP de origem do A10, o source-address)",
+    "--description": '--description "A10 POP 2"',
+    "--new-name": "--new-name a10-pop2-novo",
+    "file": "netflow-hosts import hosts.csv   (colunas: name,ip,description,enabled)",
+}
+
+
 def build_parser():
-    p = argparse.ArgumentParser(prog="netflow-hosts", add_help=False)
+    p = L.Parser(prog="netflow-hosts", add_help=False, hints=HINTS)
     sub = p.add_subparsers(dest="cmd")
     for num, cmd, al, desc, _ in COMMANDS:
-        sp = sub.add_parser(cmd, help=desc, description=desc)
+        sp = sub.add_parser(cmd, help=desc, description=desc, hints=HINTS)
         if cmd == "add":
             sp.add_argument("--name"); sp.add_argument("--ip"); sp.add_argument("--description")
             sp.add_argument("--disabled", action="store_true", help="cadastra inativo (exige --name e --ip)")
@@ -669,8 +678,9 @@ def main():
         import difflib
         sug = difflib.get_close_matches(first, list(BY_NAME), n=3, cutoff=0.5)
         sug = list(dict.fromkeys(BY_NAME[s] for s in sug))
-        print(f"Comando desconhecido: '{argv[0]}'." + (f" Você quis dizer: {', '.join(sug)}?" if sug else ""))
-        print("Lista de comandos: netflow-hosts help")
+        sys.stderr.write(f"ERRO: comando desconhecido: '{argv[0]}'."
+                         + (f" Você quis dizer {' ou '.join(sug)}?" if sug else "")
+                         + "\nAjuda: netflow-hosts help   (ou TAB para ver os comandos)\n")
         sys.exit(2)
     args = build_parser().parse_args([cmd, *argv[1:]])
     try:

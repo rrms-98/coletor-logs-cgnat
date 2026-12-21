@@ -55,6 +55,129 @@ ENV = load_env()
 DATA_DIR = ENV["DATA_DIR"]
 
 
+# ---------------------------------------------------------------- mensagens de erro (todos os comandos)
+import argparse  # noqa: E402
+import difflib  # noqa: E402
+
+ERROR_LOG = os.path.join(BASE, "logs", "erros.log")
+
+# títulos da ajuda do argparse em português (as mensagens de erro são reescritas em Parser.error)
+_PT_HELP = {"usage: ": "uso: ", "options": "opções", "optional arguments": "opções",
+            "positional arguments": "argumentos", "show this help message and exit": "mostra esta ajuda e sai"}
+_orig_gettext = getattr(argparse, "_", None)
+if _orig_gettext is not None:
+    argparse._ = lambda s: _PT_HELP.get(s, _orig_gettext(s))
+
+
+def _options_of(parser):
+    """Opções do parser e dos seus subcomandos."""
+    opts = set(o for o in parser._option_string_actions if o.startswith("--") or len(o) == 2)
+    for a in parser._actions:
+        if isinstance(a, argparse._SubParsersAction):
+            for sp in a.choices.values():
+                opts.update(_options_of(sp))
+    return sorted(opts)
+
+
+def _suggest(word, candidates):
+    """Sugestão para erro de digitação: nomes que começam com o texto digitado ou parecidos."""
+    pref = [c for c in candidates if c.startswith(word) and c != word]
+    s = (pref if len(pref) <= 3 else []) or difflib.get_close_matches(word, candidates, n=2, cutoff=0.6)
+    return f" Você quis dizer {' ou '.join(s)}?" if s else ""
+
+
+def pt_error(message, parser):
+    """Reescreve as mensagens de erro do argparse em português, com sugestão e exemplo."""
+    hints = getattr(parser, "hints", {}) or {}
+
+    def hint(opt):
+        return f"\n  Exemplo: {hints[opt]}" if opt in hints else ""
+
+    m = re.match(r"argument (\S+?)(?:/\S+)?: expected (one|\d+) argument", message)
+    if m:
+        opt, n = m.group(1), m.group(2)
+        need = "um valor" if n == "one" else f"{n} valores"
+        return f"a opção {opt} precisa de {need}.{hint(opt)}"
+    m = re.match(r"argument (\S+?)(?:/\S+)?: invalid (int|float) value: '(.*)'", message)
+    if m:
+        kind = "um número inteiro" if m.group(2) == "int" else "um número"
+        return f"valor inválido para {m.group(1)}: '{m.group(3)}' (esperado {kind}).{hint(m.group(1))}"
+    m = re.match(r"argument (\S+?)(?:/\S+)?: invalid choice: '(.*?)' \(choose from (.*)\)", message)
+    if m:
+        opt, val = m.group(1), m.group(2)
+        choices = [c.strip(" '") for c in m.group(3).split(",")]
+        what = "comando" if not opt.startswith("-") else f"valor para {opt}"
+        return f"{what} inválido: '{val}'. Opções: {', '.join(choices)}.{_suggest(val, choices)}"
+    m = re.match(r"unrecognized arguments: (.*)", message)
+    if m:
+        first = m.group(1).split()[0]
+        if first.startswith("-"):
+            opts = [o for o in _options_of(parser) if o.startswith("--")] if first.startswith("--") else _options_of(parser)
+            return f"opção desconhecida: {first}.{_suggest(first, opts)}"
+        return f"argumento a mais: '{m.group(1)}' (valores com espaço precisam de aspas, ex.: \"2026-12-21 08:00\")"
+    m = re.match(r"the following arguments are required: (.*)", message)
+    if m:
+        names = [n.strip() for n in m.group(1).split(",")]
+        for a in parser._actions:  # subcomando obrigatório: listar os comandos
+            if isinstance(a, argparse._SubParsersAction) and (a.dest in names or a.metavar in names):
+                return f"informe o comando: {', '.join(a.choices)}."
+        return f"faltando: {', '.join(names)}.{''.join(hint(n) for n in names)}"
+    m = re.match(r"argument (\S+?)(?:/\S+)?: not allowed with argument (\S+)", message)
+    if m:
+        return f"as opções {m.group(1)} e {m.group(2)} não podem ser usadas juntas."
+    m = re.match(r"ambiguous option: (\S+) could match (.*)", message)
+    if m:
+        return f"opção incompleta {m.group(1)}: pode ser {m.group(2)}."
+    return message
+
+
+class Parser(argparse.ArgumentParser):
+    """ArgumentParser com mensagens em português, exemplo por opção e sugestão de correção.
+
+    hints: {"--opção": "exemplo de uso"}"""
+
+    def __init__(self, *a, hints=None, **k):
+        super().__init__(*a, **k)
+        self.hints = hints or {}
+
+    def error(self, message):
+        sys.stderr.write(f"ERRO: {pt_error(message, self)}\nAjuda: {self.prog} -h\n")
+        sys.exit(2)
+
+
+def _excepthook(etype, exc, tb):
+    """Erros inesperados: mensagem curta para o operador, detalhes técnicos em logs/erros.log."""
+    if issubclass(etype, KeyboardInterrupt):
+        sys.stderr.write("\nInterrompido.\n")
+        sys.exit(130)
+    if issubclass(etype, BrokenPipeError):  # saída cortada por head/less
+        sys.exit(0)
+    import traceback
+    logged = False
+    try:
+        os.makedirs(os.path.dirname(ERROR_LOG), exist_ok=True)
+        with open(ERROR_LOG, "a", encoding="utf-8") as f:
+            f.write(f"--- {datetime.now().isoformat(timespec='seconds')} {' '.join(sys.argv)}\n")
+            f.write("".join(traceback.format_exception(etype, exc, tb)))
+        logged = True
+    except OSError:
+        pass
+    if issubclass(etype, PermissionError):
+        msg = f"permissão negada ({getattr(exc, 'filename', '') or exc}). Execute como root (su - ou sudo)."
+    elif issubclass(etype, FileNotFoundError) and "docker" in str(exc):
+        msg = "Docker não encontrado. Verifique a instalação (netflow-diagnostics)."
+    elif issubclass(etype, subprocess.TimeoutExpired):
+        msg = f"tempo esgotado executando '{' '.join(map(str, exc.cmd[:4]))}...'. Tente um período menor."
+    else:
+        msg = f"{exc}" if str(exc) else etype.__name__
+    sys.stderr.write(f"ERRO inesperado: {msg}\n")
+    sys.stderr.write(f"Detalhes técnicos em {ERROR_LOG}\n" if logged else "Execute como root para registrar os detalhes.\n")
+    sys.exit(1)
+
+
+sys.excepthook = _excepthook
+
+
 # ---------------------------------------------------------------- log
 def admin_log(action, detail=""):
     os.makedirs(os.path.dirname(ADMIN_LOG), exist_ok=True)

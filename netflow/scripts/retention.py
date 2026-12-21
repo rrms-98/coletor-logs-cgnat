@@ -48,12 +48,14 @@ def period_end(rel):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--days", type=int, default=int(L.ENV["RETENTION_DAYS"]))
+    ap = L.Parser(prog="netflow-retention", description="Apaga históricos mais antigos que a retenção",
+                  hints={"--days": "--days 400"})
+    ap.add_argument("--dry-run", action="store_true", help="só mostra o que seria apagado")
+    ap.add_argument("--days", type=int, default=int(L.ENV["RETENTION_DAYS"]),
+                    help=f"dias de retenção (padrão {L.ENV['RETENTION_DAYS']}, do .env)")
     a = ap.parse_args()
     if a.days < 1:
-        sys.exit("Retenção inválida")
+        sys.exit(f"ERRO: retenção inválida: {a.days} dia(s). Use um número de dias maior que zero, ex.: --days 400")
     cutoff = datetime.now() - timedelta(days=a.days)
     safety = time.time() - 2 * int(L.ENV["ROTATION_SECONDS"])  # nunca apagar nada recente
     removed, freed = 0, 0

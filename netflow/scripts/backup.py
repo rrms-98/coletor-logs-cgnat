@@ -176,11 +176,15 @@ def do_restore_config(tgz):
 
 def main():
     L.require_root()
-    ap = argparse.ArgumentParser()
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("run"); sub.add_parser("verify")
-    r = sub.add_parser("restore"); r.add_argument("--host"); r.add_argument("--dry-run", action="store_true")
-    rc = sub.add_parser("restore-config"); rc.add_argument("file")
+    hints = {"--host": "--host a10-cgnat01", "file": "netflow-backup restore-config /srv/netflow/backups/config/AAAAMMDD.tar.gz"}
+    ap = L.Parser(prog="netflow-backup", description="Backup dos históricos NetFlow", hints=hints)
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="comando")
+    sub.add_parser("run", help="executa o backup incremental agora", hints=hints)
+    sub.add_parser("verify", help="confere a integridade das cópias (SHA-256)", hints=hints)
+    r = sub.add_parser("restore", help="restaura arquivos ausentes", hints=hints)
+    r.add_argument("--host", help="só este equipamento"); r.add_argument("--dry-run", action="store_true", help="só mostra")
+    rc = sub.add_parser("restore-config", help="restaura a configuração de um backup", hints=hints)
+    rc.add_argument("file", help="arquivo .tar.gz do backup de configuração")
     a = ap.parse_args()
     if a.cmd == "run":
         sys.exit(do_run())
