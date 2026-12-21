@@ -1,7 +1,7 @@
 # NetFlow Manager – A10 Thunder (CGNAT)
 
 Coletor centralizado de NetFlow v5/v9/IPFIX para equipamentos A10 Thunder, com um único `nfcapd`
-(nfdump 1.7.5, Debian 13) em Docker, separação por exportador, rotação horária, retenção, backup e
+(nfdump 1.7.8 compilado na imagem, Debian 13) em Docker, separação por exportador, rotação horária, retenção, backup e
 um gerenciador de hosts em terminal.
 
 ## Requisitos
@@ -185,8 +185,8 @@ Os parâmetros seguem o estilo de CLI de equipamento de rede: sem hífen e poden
   Resultados: ATIVA, LIVRE, NÃO CONCLUSIVO ou NENHUM REGISTRO.
 - Sem `port`: lista todos que usaram o IP público na janela `hour ± window` (padrão 10 min).
 - Com *Port Block Allocation* encontra o bloco que contém a porta (ex.: 20000–20511 ∋ 20333).
-- O horário usado é o do evento NAT informado pelo A10 (elemento IPFIX 323); na falta dele, o início do
-  fluxo; em último caso, o horário de recebimento no coletor (indicado em "Base de horário").
+- O horário usado é o do evento NAT informado pelo A10 (com milissegundos); na falta dele, o horário de
+  recebimento no coletor (registros antigos). A origem aparece em "Base de horário".
 - `timezone` converte o horário do ofício para o fuso da VM e mostra os horários nos dois fusos.
 - Toda consulta fica registrada em `logs/admin.log`.
 
@@ -250,11 +250,12 @@ Host ativo sem gravação recente aparece como **sem dados recentes** – isso n
 - IPv4 por padrão (o nfcapd escuta em IPv4; exportação via IPv6 exigiria `-6`).
 - Formato validado com o A10 (`record port-batch-v2-nat44 both`, NetFlow v9, template 1023):
   `proto, srcip (privado), postNATSrcIP (público), flowStartMs, natEvent (1=ADD/2=DELETE),
-  portRangeStart, portRangeEnd` — blocos de 256 portas. O nfdump 1.7.5 decodifica IPs, evento e bloco.
-- **Horário:** o nfdump 1.7.5 descarta o `flowStartMs` em registros de evento NAT; o horário usado é o de
-  recebimento no coletor (milissegundos, relógio da VM sincronizado por NTP). Medição em 21/12/2026: o A10
-  envia os eventos em até 1 s (mediana 0,5 s, máximo 0,99 s), logo a precisão é de ±1 s em relação ao
-  evento no A10. O `show` indica isso em "Base de horário".
+  portRangeStart, portRangeEnd` — blocos de 256 portas. O nfdump decodifica IPs, evento, bloco e horário.
+- **Horário:** o `show` usa o horário do evento informado pelo A10 (`flowStartMs`, milissegundos) e mostra
+  também o recebimento no coletor. O nfdump do Debian 13 (1.7.5) descarta esse campo em eventos NAT
+  (corrigido na 1.7.6), por isso a imagem compila o nfdump **1.7.8**. Não use 1.7.9/1.7.10: nelas um
+  reinício do coletor no meio da hora **substitui** o arquivo da hora em vez de anexar (perda de registros).
+  Arquivos gravados antes da troca usam o horário de recebimento (precisão ±1 s; o A10 envia em até 1 s).
 - O A10 precisa reenviar o template periodicamente (`resend-template`); após cada reinício do coletor os
   dados só são decodificados depois do próximo template.
 - Reinícios do coletor dentro da mesma hora não perdem dados: o nfcapd acrescenta ao arquivo da hora.

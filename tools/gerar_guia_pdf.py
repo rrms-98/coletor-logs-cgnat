@@ -246,7 +246,7 @@ st += bullets([
 ])
 st.append(note("<b>Atenção:</b> (1) a <b>hora corrente</b> só pode ser consultada depois da virada da hora "
                "(dados das 14h ficam disponíveis a partir das 15h); (2) o log por blocos <b>não tem porta privada</b> – "
-               "o bloco de 256 portas identifica o assinante; (3) o horário tem precisão de <b>±1 segundo</b>."))
+               "o bloco de 256 portas identifica o assinante; (3) o horário é o do <b>evento no A10</b>, com milissegundos (registros anteriores a 21/12/2026: horário de recebimento, ±1 segundo)."))
 
 # ------------------------------------------------------------------ 3
 st.append(PageBreak())

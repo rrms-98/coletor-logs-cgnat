@@ -40,6 +40,10 @@ DELETE = {"2", "17", "delete", "del", "DELETE", "DEL"}
 EVT_NAME = {"1": "criação NAT", "2": "remoção NAT", "3": "pool esgotado", "16": "alocação de bloco",
             "17": "liberação de bloco"}
 LOOKBACK = timedelta(hours=24)
+# os arquivos horários são separados pelo horário de RECEBIMENTO; o horário do evento (A10) é um pouco
+# anterior. Um evento das 14:59:59.9 recebido às 15:00:00.1 está no arquivo das 15h: a seleção de
+# arquivos inclui esta margem depois do fim do período e o filtro fino usa o horário do evento.
+FILE_MARGIN = timedelta(minutes=5)
 # busca do último evento do bloco: recua em etapas até achar (None = toda a guarda)
 STAGES = [timedelta(days=1), timedelta(days=7), timedelta(days=30), timedelta(days=90), None]
 GAP = timedelta(seconds=int(L.ENV.get("GAP_SECONDS", "20") or 20))  # silêncio que caracteriza lacuna de coleta
@@ -198,7 +202,7 @@ def nq():
 
 def query_host(host, nat_ip, start, end):
     """Retorna lista de registros (dict) do host com IP traduzido = nat_ip no período."""
-    files = nq().files_in_range(host, start, end)
+    files = nq().files_in_range(host, start, end + FILE_MARGIN)
     if not files:
         return None
     # Sem "-t": registros de evento NAT não têm first/last seen (só horário do evento) e seriam descartados.
@@ -220,6 +224,7 @@ def query_host(host, nat_ip, start, end):
         # horário do registro: evento NAT > início do fluxo > recebimento no coletor
         rec["_t"] = parse_ts(rec["tevt"]) or rec["_ts"] or parse_ts(rec["tr"])
         rec["_time_src"] = "evento" if parse_ts(rec["tevt"]) else "fluxo" if rec["_ts"] else "recebimento"
+        rec["_tr"] = parse_ts(rec["tr"])
         if rec["_t"] and start <= rec["_t"] <= end:
             rows.append(rec)
     return rows
@@ -540,12 +545,15 @@ def report_block(o, hosts, nat_ip, port, at, w, tz_in, tz_vm):
     st = block_state(hosts, nat_ip, port, at, w)
     status, sub = st["status"], st["sub"]
     D = lambda d: fmt_dt(d, tz_in, tz_vm)  # noqa: E731
-    S = lambda d: f"{d:%d/%m/%Y %H:%M:%S}" if d else "-"  # noqa: E731
+    S = lambda d: fmt_ms(d) if d else "-"  # noqa: E731
 
     def ev(r, vazio):
         if r is None:
             return vazio
-        return f"{evname(r)} em {S(r['_t'])} – IP privado {r['sa']} ({r['host']})"
+        rec = ""
+        if r["_time_src"] == "evento" and r.get("_tr"):
+            rec = f" [recebido {r['_tr']:%H:%M:%S.%f}"[:-3] + "]"
+        return f"{evname(r)} em {S(r['_t'])}{rec} – IP privado {r['sa']} ({r['host']})"
 
     print(f"\nRESULTADO: {STATUS_TXT[status]}")
     holder = st["holder"]
@@ -590,7 +598,12 @@ def report_block(o, hosts, nat_ip, port, at, w, tz_in, tz_vm):
         print(f"Obs.: {n}")
     ref = sub or st["prev"] or st["next"]
     if ref is not None:
-        print(f"Base de horário: {ref['_time_src']} (relógio do {'A10' if ref['_time_src'] != 'recebimento' else 'coletor'})")
+        if ref["_time_src"] == "evento":
+            print("Base de horário: horário do evento informado pelo A10 (milissegundos); "
+                  "entre colchetes, o recebimento no coletor")
+        else:
+            print(f"Base de horário: {ref['_time_src']} (relógio do {'A10' if ref['_time_src'] != 'recebimento' else 'coletor'}"
+                  + ("; registro anterior à atualização do coletor, precisão ±1 s)" if ref['_time_src'] == 'recebimento' else ")"))
 
     # eventos do bloco na janela informada (contexto)
     start, end = at - w, at + w
@@ -606,16 +619,16 @@ def report_block(o, hosts, nat_ip, port, at, w, tz_in, tz_vm):
             seen.add(k); uniq.append(r)
     if uniq:
         print(f"\nEVENTOS DESTE BLOCO (window ±{o.get('janela', '10m')} + anterior/seguinte):")
-        print(f"{'HORÁRIO':<20} {'EVENTO':<19} {'IP PRIVADO':<16} {'PÚBLICO/BLOCO':<28} EQUIP.")
+        print(f"{'HORÁRIO':<24} {'EVENTO':<19} {'IP PRIVADO':<16} {'PÚBLICO/BLOCO':<28} EQUIP.")
         marked = False
         for r in uniq[:40]:
             if not marked and r["_t"] > at:
-                print(f"{S(at):<20} >>> HORÁRIO CONSULTADO <<<")
+                print(f"{S(at):<24} >>> HORÁRIO CONSULTADO <<<")
                 marked = True
             pub = f"{r['xsa']}:{r['pbstart']}-{r['pbend']}" if to_int(r["pbend"]) else f"{r['xsa']}:{r['xsp']}"
-            print(f"{S(r['_t']):<20} {evname(r):<19} {r['sa']:<16} {pub:<28} {r['host']}")
+            print(f"{S(r['_t']):<24} {evname(r):<19} {r['sa']:<16} {pub:<28} {r['host']}")
         if not marked:
-            print(f"{S(at):<20} >>> HORÁRIO CONSULTADO <<<")
+            print(f"{S(at):<24} >>> HORÁRIO CONSULTADO <<<")
 
     if o.get("csv"):
         with open(o["csv"], "w", newline="", encoding="utf-8") as f:
@@ -627,10 +640,11 @@ def report_block(o, hosts, nat_ip, port, at, w, tz_in, tz_vm):
                          S(st["start"]), S(st["end"]),
                          "; ".join(f"{S(x)} a {S(y)}" for x, y in st["gaps"]) or "nenhuma"])
             wr.writerow([])
-            wr.writerow(["equipamento", "horario_registro", "base_horario", "evento", "ip_privado", "porta_privada",
-                         "ip_publico", "porta_publica", "bloco_inicio", "bloco_fim", "exportador"])
+            wr.writerow(["equipamento", "horario_registro", "base_horario", "horario_recebimento", "evento", "ip_privado",
+                         "porta_privada", "ip_publico", "porta_publica", "bloco_inicio", "bloco_fim", "exportador"])
             for r in uniq:
-                wr.writerow([r["host"], r["_t"].strftime("%Y-%m-%d %H:%M:%S.%f")[:-3], r["_time_src"], evname(r),
+                wr.writerow([r["host"], r["_t"].strftime("%Y-%m-%d %H:%M:%S.%f")[:-3], r["_time_src"],
+                             r["_tr"].strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] if r.get("_tr") else "", evname(r),
                              r["sa"], r["sp"], r["xsa"], r["xsp"], r["pbstart"], r["pbend"], r["ra"]])
         print(f"\nCSV gravado em: {o['csv']}")
 
@@ -640,13 +654,19 @@ def report_block(o, hosts, nat_ip, port, at, w, tz_in, tz_vm):
     return {"ATIVA": 0, "LIVRE": 0, "NAO_ENCONTRADO": 1, "NAO_CONCLUSIVO": 3}[status]
 
 
+def fmt_ms(dt):
+    """DD/MM/AAAA HH:MM:SS, com milissegundos quando o registro os tem (horário do evento no A10)."""
+    s = dt.strftime("%d/%m/%Y %H:%M:%S")
+    return s + f".{dt.microsecond // 1000:03d}" if dt.microsecond else s
+
+
 def fmt_dt(dt, tz_in, tz_vm):
     if not dt:
         return "-"
     loc = dt.replace(tzinfo=tz_vm)
-    s = loc.strftime("%d/%m/%Y %H:%M:%S")
+    s = fmt_ms(dt)
     if tz_in and tz_in is not tz_vm:
-        s += f"  ({loc.astimezone(tz_in).strftime('%d/%m/%Y %H:%M:%S %z')} no fuso informado)"
+        s += f"  ({fmt_ms(loc.astimezone(tz_in))} {loc.astimezone(tz_in):%z} no fuso informado)"
     return s
 
 
