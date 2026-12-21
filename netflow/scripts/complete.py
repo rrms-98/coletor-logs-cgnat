@@ -67,9 +67,9 @@ OPT_DESC = {
     "--description": "descrição", "--disabled": "cadastrar inativo", "--new-name": "novo nome (move o histórico)",
     "--yes": "não pedir confirmação", "-h": "ajuda do comando",
     # show / cgnat
-    "-port": "porta pública", "-date": "data (DDMMAAAA)", "-hora": "hora (HH:MM:SS)",
-    "-fuso": "fuso do horário do ofício", "-janela": "margem antes/depois (padrão 10m)",
-    "-host": "restringir a um A10", "-csv": "gravar resultado em CSV",
+    "port": "porta pública", "date": "data (DD/MM/AAAA)", "hour": "hora (HH:MM:SS)",
+    "timezone": "fuso do horário do ofício", "window": "margem antes/depois (padrão 10m)",
+    "host": "restringir a um A10", "csv": "gravar resultado em CSV",
     # netflow-query
     "--all": "todos os equipamentos", "--last": "janela até agora (1h, 24h...)", "--from": "início AAAA-MM-DD HH:MM",
     "--to": "fim AAAA-MM-DD HH:MM", "--top-source": "top IPs de origem", "--top-destination": "top IPs de destino",
@@ -138,7 +138,17 @@ def c_hosts(words, cur, prev):
 
 
 # ------------------------------------------------------------------ show / cgnat
-SHOW_OPTS = ["-port", "-date", "-hora", "-fuso", "-janela", "-host", "-csv"]
+SHOW_OPTS = ["port", "date", "hour", "timezone", "window", "host", "csv"]
+
+
+def show_key(w):
+    """Palavra-chave do show (aceita abreviação, apelidos e a forma antiga com hífen) ou None."""
+    try:
+        import cgnat
+        k, _ = cgnat.keyword(w)
+        return cgnat.CANON.get(k) if k else None
+    except Exception:
+        return None
 
 
 def c_show(words, cur, prev):
@@ -146,13 +156,15 @@ def c_show(words, cur, prev):
         return ["ip"]
     if prev == "ip" and len(words) == 2:
         return []
-    if prev == "-host":
+    used = {show_key(w) for i, w in enumerate(words[2:-1], 2) if (i - 2) % 2 == 0}
+    p = show_key(prev) if len(words) > 3 and (len(words) - 4) % 2 == 0 else None
+    if p == "host":
         reg = dict(registered(describe=True))
         return [(h, reg.get(h, "histórico de host removido")) for h in all_hosts()]
-    if prev == "-date":
+    if p == "date":
         d = date.today()
-        return [d.strftime("%d%m%Y"), (d - timedelta(days=1)).strftime("%d%m%Y")]
-    if prev == "-fuso":
+        return [d.strftime("%d/%m/%Y"), (d - timedelta(days=1)).strftime("%d/%m/%Y")]
+    if p == "timezone":
         out = ["UTC", "-03", "-04", "America/Sao_Paulo"]
         try:
             tz = nflib().ENV.get("TZ", "")
@@ -161,13 +173,13 @@ def c_show(words, cur, prev):
         except Exception:
             pass
         return out
-    if prev == "-janela":
+    if p == "window":
         return ["5m", "10m", "30m", "1h", "2h"]
-    if prev == "-csv":
+    if p == "csv":
         return FILES
-    if prev in ("-port", "-hora"):
+    if p in ("port", "hour"):
         return []
-    return unused(SHOW_OPTS, words)
+    return [(o, OPT_DESC.get(o, "")) for o in SHOW_OPTS if o not in used]
 
 
 # ------------------------------------------------------------------ netflow-query

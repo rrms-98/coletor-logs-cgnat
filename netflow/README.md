@@ -167,25 +167,27 @@ HORÁRIO (recebido)       EVENTO     ORIGEM (privado)  PÚBLICO / BLOCO
 ### CGNAT – atendimento a ofícios (`cgnat` / `show`)
 
 ```bash
-show ip 203.0.113.10 -port 25789 -date 17022026 -hora 17:15:16
-show ip 203.0.113.10 -port 25789 -date 17/02/2026 -hora 17:15:16 -fuso UTC     # horário do ofício em UTC
-show ip 203.0.113.10 -port 25789 -date 17022026 -hora 17:15:16 -fuso -03       # horário de Brasília
-show ip 203.0.113.10 -date 17022026 -hora 17:15:16                             # sem porta: todos do IP
-show ip 203.0.113.10 -port 25789 -date 17022026 -hora 17:15:16 -csv /root/oficio.csv
-show ip 203.0.113.10 -port 25789 -date 17022026 -hora 17:15:16 -host a10-matriz
+show ip 203.0.113.10 port 25789 date 17022026 hour 17:15:16
+show ip 203.0.113.10 port 25789 date 17/02/2026 hour 17:15:16 timezone UTC     # horário do ofício em UTC
+show ip 203.0.113.10 port 25789 date 17022026 hour 17:15:16 timezone -03       # horário de Brasília
+show ip 203.0.113.10 date 17022026 hour 17:15:16                             # sem porta: todos do IP
+show ip 203.0.113.10 port 25789 date 17022026 hour 17:15:16 csv /root/oficio.csv
+show ip 203.0.113.10 port 25789 date 17022026 hour 17:15:16 host a10-matriz
 ```
+
+Os parâmetros seguem o estilo de CLI de equipamento de rede: sem hífen e podendo ser abreviados enquanto não houver ambiguidade (`po 8000 da 21/12/2026 hou 13:30:00 ti UTC`). Também são aceitos os nomes em português (`porta`, `data`, `hora`, `fuso`, `janela`) e a forma antiga com hífen (`-port`, `-date`, `-hora`...).
 
 `cgnat` e `show` são o mesmo comando. Como funciona:
 
-- Com `-port`: determina o estado do bloco no instante – **último evento** (alocação/liberação) antes do
+- Com `port`: determina o estado do bloco no instante – **último evento** (alocação/liberação) antes do
   horário, buscado em etapas até toda a guarda, confirmado pelo **evento seguinte**, com verificação de
   **lacunas de coleta** (`GAP_SECONDS`, índice em `cache/gaps/` atualizado por `netflow-index.timer`).
   Resultados: ATIVA, LIVRE, NÃO CONCLUSIVO ou NENHUM REGISTRO.
-- Sem `-port`: lista todos que usaram o IP público na janela `-hora ± -janela` (padrão 10 min).
+- Sem `port`: lista todos que usaram o IP público na janela `hour ± window` (padrão 10 min).
 - Com *Port Block Allocation* encontra o bloco que contém a porta (ex.: 20000–20511 ∋ 20333).
 - O horário usado é o do evento NAT informado pelo A10 (elemento IPFIX 323); na falta dele, o início do
   fluxo; em último caso, o horário de recebimento no coletor (indicado em "Base de horário").
-- `-fuso` converte o horário do ofício para o fuso da VM e mostra os horários nos dois fusos.
+- `timezone` converte o horário do ofício para o fuso da VM e mostra os horários nos dois fusos.
 - Toda consulta fica registrada em `logs/admin.log`.
 
 Para ver os eventos brutos em volta de um horário: `netflow-query HOST --nat-ip IP --nat-port P --at "AAAA-MM-DD HH:MM:SS"`

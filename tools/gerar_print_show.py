@@ -19,7 +19,7 @@ def L(*parts):
 
 prompt = [("root", RED, True), ("@", FG), ("coletor", GREEN, True), ("[~]# ", FG)]
 lines = [
-    L(*prompt, (f"show ip {PUB} -port 43100 -date 21/12/2026 -hora 09:13:40", FG)),
+    L(*prompt, (f"show ip {PUB} port 43100 date 21/12/2026 hour 09:13:40", FG)),
     L(("", FG)),
     L((SEP, FG)), L(("CONSULTA CGNAT", FG)), L((SEP, FG)),
     L(("IP público ....: ", FG), (PUB, PINK), ("   Porta: 43100", FG)),
@@ -42,7 +42,7 @@ lines = [
     L(("Obs.: confirmado pela liberação do mesmo assinante após o horário", FG)),
     L(("Base de horário: recebimento (relógio do coletor)", FG)),
     L(("", FG)),
-    L(("EVENTOS DESTE BLOCO (janela ±10m + anterior/seguinte):", FG)),
+    L(("EVENTOS DESTE BLOCO (window ±10m + anterior/seguinte):", FG)),
     L((f"{'HORÁRIO':<20} {'EVENTO':<19} {'IP PRIVADO':<16} {'PÚBLICO/BLOCO':<28} EQUIP.", FG)),
     L(("21/12/2026 09:13:32  alocação de bloco   ", FG), (f"{PRIV:<16}", PINK), (" ", FG), (f"{PUB}:43008-43263".ljust(28), PINK), (f" {H1}", FG)),
     L(("21/12/2026 09:13:40  >>> HORÁRIO CONSULTADO <<<", YEL, True)),

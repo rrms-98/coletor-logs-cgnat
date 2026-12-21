@@ -144,7 +144,7 @@ st += bullets([
 ])
 st.append(Spacer(1, 10))
 st.append(note("<b>Resumo para o dia a dia:</b> para responder um ofício use "
-               + C("show ip &lt;IP&gt; -port &lt;PORTA&gt; -date &lt;DDMMAAAA&gt; -hora &lt;HH:MM:SS&gt; -fuso &lt;FUSO&gt;")
+               + C("show ip &lt;IP&gt; port &lt;PORTA&gt; date &lt;DD/MM/AAAA&gt; hour &lt;HH:MM:SS&gt; timezone &lt;FUSO&gt;")
                + ". Para conferir se está tudo funcionando use " + C("netflow-hosts status") + ".", "info"))
 st += [NextPageTemplate("normal"), PageBreak()]
 
@@ -166,10 +166,10 @@ st.append(code("""root@coletor[~]# netflow-hosts <TAB>
 add         (1)   Cadastrar novo host   [cadastrar]
 list        (2)   Listar hosts cadastrados   [listar]
 ...
-root@coletor[~]# show ip 203.0.113.214 -<TAB>
--port    porta pública
--date    data (DDMMAAAA)
--hora    hora (HH:MM:SS)
+root@coletor[~]# show ip 203.0.113.214 <TAB>
+port    porta pública
+date    data (DD/MM/AAAA)
+hour    hora (HH:MM:SS)
 ..."""))
 st.append(P("Se o TAB mostrar arquivos em vez das opções, o terminal foi aberto antes de uma atualização: "
             "rode " + C(". /etc/bash_completion.d/netflow") + " ou abra um terminal novo.", "small"))
@@ -178,26 +178,26 @@ st.append(P("Se o TAB mostrar arquivos em vez das opções, o terminal foi abert
 st.append(P("2. Atender um ofício: show", "h1"))
 st.append(P("Responde à pergunta <i>“quem usava o IP público X, porta Y, no dia D às H horas?”</i>. "
             "Procura em todos os A10 ao mesmo tempo. " + C("cgnat") + " é o mesmo comando que " + C("show") + "."))
-st.append(code("show ip <IP_PUBLICO> -port <PORTA> -date <DDMMAAAA> -hora <HH:MM:SS> [opções]"))
+st.append(code("show ip <IP_PUBLICO> port <PORTA> date <DD/MM/AAAA> hour <HH:MM:SS> [opções]"))
 st += table(["Opção", "Exemplo", "Para que serve"], [
     ["ip", "ip 203.0.113.214", "IP público do ofício (obrigatório)"],
-    ["-port", "-port 8000", "Porta pública. Sem ela, lista todos que usaram o IP no período"],
-    ["-date", "-date 21122026  ou  -date 21/12/2026", "Data (obrigatória)"],
-    ["-hora", "-hora 13:30:00", "Hora (obrigatória)"],
-    ["-fuso", "-fuso UTC  |  -fuso -03", "Fuso do horário <b>escrito no ofício</b>. O comando converte para o "
+    ["port", "port 8000", "Porta pública. Sem ela, lista todos que usaram o IP no período"],
+    ["date", "date 21/12/2026  ou  date 21122026", "Data (obrigatória)"],
+    ["hour", "hour 13:30:00", "Hora (obrigatória)"],
+    ["timezone", "timezone UTC  |  timezone -03", "Fuso do horário <b>escrito no ofício</b>. O comando converte para o "
                                          "horário do servidor (variável TZ da instalação). Use sempre."],
-    ["-janela", "-janela 30m", "Margem da lista de eventos próximos e da busca sem porta (padrão 10m). Com porta, a busca já cobre toda a guarda."],
-    ["-host", "-host a10-cgnat01", "Procurar em um só A10 (padrão: todos)"],
-    ["-csv", "-csv /root/oficio-123.csv", "Grava o resultado completo em CSV para anexar"],
+    ["window", "window 30m", "Margem da lista de eventos próximos e da busca sem porta (padrão 10m). Com porta, a busca já cobre toda a guarda."],
+    ["host", "host a10-cgnat01", "Procurar em um só A10 (padrão: todos)"],
+    ["csv", "csv /root/oficio-123.csv", "Grava o resultado completo em CSV para anexar"],
 ], [20, 62, 92], code_cols=(0, 1))
 
 st.append(P("Passo a passo", "h2"))
 st += bullets([
     "<b>Veja o fuso do ofício.</b> Normalmente vem em UTC/GMT ou em horário de Brasília (-03). "
-    "O servidor usa o fuso da instalação (TZ). Informe sempre com " + C("-fuso") + ".",
+    "O servidor usa o fuso da instalação (TZ). Informe sempre com " + C("timezone") + ".",
     "<b>Rode a consulta</b> já gravando o CSV:",
 ])
-st.append(code("show ip 203.0.113.214 -port 8000 -date 21/12/2026 -hora 13:30:00 -fuso UTC -csv /root/oficio-123.csv"))
+st.append(code("show ip 203.0.113.214 port 8000 date 21/12/2026 hour 13:30:00 timezone UTC csv /root/oficio-123.csv"))
 st += bullets(["<b>Leia o resultado</b>:"])
 st.append(code("""IP público ....: 203.0.113.214   Porta: 8000
 Data/hora .....: 21/12/2026 13:30:00 (fuso UTC)
@@ -362,7 +362,7 @@ st.append(P("Restauração de configuração e alterações no " + C("/opt/netfl
 st.append(P("7. Problemas comuns", "h1"))
 st += table(["Sintoma", "Causa provável", "O que fazer"], [
     ["show dá NÃO CONCLUSIVO para hoje", "Hora corrente ainda não fechada", "Aguardar a virada da hora e repetir"],
-    ["Horário com 1 h de diferença", "Fuso do ofício", "Usar " + C("-fuso") + " com o fuso do ofício"],
+    ["Horário com 1 h de diferença", "Fuso do ofício", "Usar " + C("timezone") + " com o fuso do ofício"],
     ["A10 “sem dados” e é o principal", "Pacotes não chegam ou sem template", C("tcpdump -ni &lt;interface&gt; udp port 2055") +
      "; conferir destino, source-address e resend-template no A10"],
     ["Pacotes chegam de outro IP", "source-address do A10 mudou", C("netflow-hosts editar &lt;A10&gt; --ip &lt;novo&gt;")],
@@ -379,13 +379,13 @@ st += bullets([
     "<b>Nunca</b> use " + C("purge") + " sem autorização: há obrigação legal de guarda por 1 ano.",
     "Responda ofícios só com resultado “TRADUÇÃO ATIVA” ou “BLOCO LIVRE”. Resultado “NÃO CONCLUSIVO”: "
     "escale antes de responder.",
-    "Sempre informe o " + C("-fuso") + " do ofício e anexe o CSV gerado.",
+    "Sempre informe o " + C("timezone") + " do ofício e anexe o CSV gerado.",
     "Alterações de cadastro interrompem a coleta por alguns segundos: faça só quando necessário.",
     "Não edite arquivos em " + C("/opt/netflow") + " nem em " + C("/srv/netflow") + " à mão.",
 ])
 st.append(Spacer(1, 10))
 st.append(P("Referência rápida", "h2"))
-st.append(code("""show ip <IP> -port <PORTA> -date <DDMMAAAA> -hora <HH:MM:SS> -fuso <FUSO> -csv /root/oficio.csv
+st.append(code("""show ip <IP> port <PORTA> date <DD/MM/AAAA> hour <HH:MM:SS> timezone <FUSO> csv /root/oficio.csv
 netflow-hosts status          netflow-hosts list          netflow-diagnostics
 netflow-hosts add             netflow-hosts a10 <A10>     netflow-hosts help"""))
 

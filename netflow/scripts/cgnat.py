@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """cgnat / show - consulta rápida de CGNAT para atendimento a ofícios.
 
-  cgnat ip 203.0.113.10 -port 25789 -date 17022026 -hora 17:15:16
-  show  ip 203.0.113.10 -port 25789 -date 17/02/2026 -hora 17:15:16 -fuso UTC
-Com -port, o resultado é o estado do bloco de portas no instante: busca o último evento
+  show ip 203.0.113.10 port 25789 date 17/02/2026 hour 17:15:16
+  show ip 203.0.113.10 port 25789 date 17022026 hour 17:15:16 timezone UTC
+Com port, o resultado é o estado do bloco de portas no instante: busca o último evento
 (alocação/liberação) antes do horário em toda a guarda, confirma pelo evento seguinte e
 verifica se houve lacuna de coleta no intervalo. Resultados: ATIVA, LIVRE, NÃO CONCLUSIVO
 ou NÃO ENCONTRADO.
-Opções:
-  -port N        porta pública (sem ela lista todos que usaram o IP na janela)
-  -date DDMMAAAA data (também DD/MM/AAAA ou AAAA-MM-DD)
-  -hora HH:MM:SS hora do evento
-  -fuso F        fuso do horário informado: UTC, -03, -0300, America/Sao_Paulo (padrão: fuso da VM)
-  -janela D      margem antes/depois da hora (padrão 10m; ex.: 30m, 2h)
-  -host NOME     restringe a um equipamento (padrão: todos)
-  -csv ARQ       grava também o resultado em CSV
+Parâmetros (podem ser abreviados, como em equipamento de rede: po, da, ho, tim...):
+  port N              porta pública (sem ela lista todos que usaram o IP na janela)
+  date DD/MM/AAAA     data (também DDMMAAAA ou AAAA-MM-DD)
+  hour HH:MM:SS       hora do evento
+  timezone F          fuso do horário informado: UTC, -03, -0300, America/Sao_Paulo (padrão: fuso da VM)
+  window D            margem antes/depois da hora (padrão 10m; ex.: 30m, 2h)
+  host NOME           restringe a um equipamento (padrão: todos)
+  csv ARQ             grava também o resultado em CSV
+Também aceitos: porta, data, hora, fuso, janela e a forma antiga com hífen (-port, -date, -hora...).
 """
 import csv
 import ipaddress
@@ -47,11 +48,17 @@ FMT = "csv:" + ",".join("%" + f for f in FIELDS)
 LINE = "=" * 66
 
 
-SYNTAX = "show ip <IP_PUBLICO> -port <PORTA> -date <DDMMAAAA> -hora <HH:MM:SS> [-fuso UTC]"
-EXAMPLE = "show ip 203.0.113.10 -port 40123 -date 21122026 -hora 13:30:00 -fuso UTC"
-OPT_EX = {"-port": "-port 40123", "-date": "-date 21122026  (ou 21/12/2026)", "-hora": "-hora 13:30:00",
-          "-fuso": "-fuso UTC  (ou -03, -04, America/Sao_Paulo)", "-janela": "-janela 30m",
-          "-host": "-host a10-cgnat01", "-csv": "-csv /root/oficio.csv"}
+SYNTAX = "show ip <IP_PUBLICO> port <PORTA> date <DD/MM/AAAA> hour <HH:MM:SS> [timezone UTC]"
+EXAMPLE = "show ip 203.0.113.10 port 40123 date 21/12/2026 hour 13:30:00 timezone UTC"
+# palavra-chave canônica -> chave interna; apelidos (português e forma antiga com hífen são aceitos)
+KEYWORDS = {"port": "port", "date": "date", "hour": "hora", "timezone": "fuso", "window": "janela",
+            "host": "host", "csv": "csv"}
+ALIASES = {"porta": "port", "data": "date", "hora": "hora", "fuso": "fuso", "tz": "fuso",
+           "janela": "janela"}
+CANON = {v: k for k, v in KEYWORDS.items()}
+OPT_EX = {"port": "port 40123", "date": "date 21/12/2026  (ou 21122026)", "hora": "hour 13:30:00",
+          "fuso": "timezone UTC  (ou -03, -04, America/Sao_Paulo)", "janela": "window 30m",
+          "host": "host a10-cgnat01", "csv": "csv /root/oficio.csv"}
 
 
 def usage(msg=None, example=None):
@@ -64,35 +71,50 @@ def usage(msg=None, example=None):
     sys.exit(0)
 
 
+def keyword(raw):
+    """Resolve uma palavra-chave (com ou sem hífen, abreviada como no CLI de equipamentos).
+
+    Retorna (chave_interna|None, ambíguas)."""
+    w = raw.lower().lstrip("-")
+    if not w:
+        return None, []
+    words = {**KEYWORDS, **ALIASES}
+    if w in words:
+        return words[w], []
+    hits = {words[k] for k in words if k.startswith(w)}
+    if len(hits) == 1:
+        return hits.pop(), []
+    return None, sorted(CANON[h] for h in hits)
+
+
 def parse_args(argv):
-    if not argv or argv[0] in ("-h", "--help", "help", "ajuda"):
+    if not argv or argv[0].lower() in ("-h", "--help", "help", "ajuda", "?"):
         usage()
     if argv[0].lower() != "ip":
         usage(f"a consulta começa com 'ip <IP_PUBLICO>' (recebido: '{argv[0]}').")
-    if len(argv) < 2 or argv[1].startswith("-"):
+    if len(argv) < 2 or keyword(argv[1])[0]:
         usage("informe o IP público logo depois de 'ip'.")
     opts = {"ip": argv[1]}
     i = 2
-    keys = {"-port": "port", "-porta": "port", "-date": "date", "-data": "date", "-hora": "hora",
-            "-time": "hora", "-fuso": "fuso", "-tz": "fuso", "-janela": "janela", "-window": "janela",
-            "-host": "host", "-csv": "csv"}
-    canon = {"port": "-port", "date": "-date", "hora": "-hora", "fuso": "-fuso", "janela": "-janela",
-             "host": "-host", "csv": "-csv"}
     while i < len(argv):
         raw = argv[i]
-        k = "-" + raw.lower().lstrip("-")
-        if k not in keys:
+        if raw in ("?", "-h", "--help"):
+            usage()
+        key, amb = keyword(raw)
+        if key is None:
+            if amb:
+                usage(f"parâmetro ambíguo: '{raw}' (pode ser {' ou '.join(amb)}).")
             import difflib
-            s = difflib.get_close_matches(k, list(keys), n=1, cutoff=0.5)
-            dica = f" Você quis dizer {canon[keys[s[0]]]}?" if s else ""
-            if not raw.startswith("-"):
-                usage(f"valor sem opção: '{raw}'. Cada valor vem depois da sua opção (ex.: -hora 13:30:00).")
-            usage(f"opção desconhecida: {raw}.{dica} Opções: {', '.join(canon.values())}")
-        name = canon[keys[k]]
-        if i + 1 >= len(argv) or (argv[i + 1].startswith("-") and argv[i + 1].lstrip("-").lower() in
-                                  {x.lstrip("-") for x in keys}):
-            usage(f"a opção {name} precisa de um valor.", OPT_EX.get(name))
-        opts[keys[k]] = argv[i + 1]
+            s = difflib.get_close_matches(raw.lower().lstrip("-"), list(KEYWORDS) + list(ALIASES), n=1, cutoff=0.5)
+            dica = f" Você quis dizer {CANON[{**KEYWORDS, **ALIASES}[s[0]]]}?" if s else ""
+            usage(f"parâmetro desconhecido: '{raw}'.{dica} Parâmetros: {', '.join(KEYWORDS)}")
+        name = CANON[key]
+        if key in opts:
+            usage(f"o parâmetro {name} foi informado duas vezes.")
+        # valor ausente: fim da linha ou a próxima palavra é outro parâmetro (exceto fuso negativo, ex.: -03)
+        if i + 1 >= len(argv) or (keyword(argv[i + 1])[0] and not re.match(r"^[+-]\d", argv[i + 1])):
+            usage(f"o parâmetro {name} precisa de um valor.", OPT_EX.get(key))
+        opts[key] = argv[i + 1]
         i += 2
     return opts
 
@@ -104,7 +126,7 @@ def parse_date(s):
             return datetime.strptime(s, fmt).date()
         except ValueError:
             pass
-    raise ValueError(f"data inválida: {s!r} (use DDMMAAAA, ex.: 17022026)")
+    raise ValueError(f"data inválida: {s!r} (use DD/MM/AAAA, ex.: 17/02/2026)")
 
 
 def parse_hora(s):
@@ -583,7 +605,7 @@ def report_block(o, hosts, nat_ip, port, at, w, tz_in, tz_vm):
         if k not in seen:
             seen.add(k); uniq.append(r)
     if uniq:
-        print(f"\nEVENTOS DESTE BLOCO (janela ±{o.get('janela', '10m')} + anterior/seguinte):")
+        print(f"\nEVENTOS DESTE BLOCO (window ±{o.get('janela', '10m')} + anterior/seguinte):")
         print(f"{'HORÁRIO':<20} {'EVENTO':<19} {'IP PRIVADO':<16} {'PÚBLICO/BLOCO':<28} EQUIP.")
         marked = False
         for r in uniq[:40]:
@@ -651,7 +673,7 @@ def main():
             if port is None or not 0 < port < 65536:
                 raise ValueError(f"porta inválida: {o['port']} (use 1 a 65535)")
         if "date" not in o or "hora" not in o:
-            usage("faltando " + " e ".join(x for x, k in (("-date", "date"), ("-hora", "hora")) if k not in o) + ".")
+            usage("faltando " + " e ".join(x for x, k in (("date", "date"), ("hour", "hora")) if k not in o) + ".")
         local_naive = datetime.combine(parse_date(o["date"]), parse_hora(o["hora"]))
         tz_vm = ZoneInfo(L.ENV.get("TZ", "America/Sao_Paulo")) if ZoneInfo else None
         tz_in = parse_tz(o.get("fuso"))
@@ -752,7 +774,7 @@ def main():
                 print(f"{g['start']:%d/%m %H:%M:%S}    {(g['end'].strftime('%d/%m %H:%M:%S') if g['end'] else '-'):<17} "
                       f"{'sim' if g['covering'] else 'não':<7} {r['sa'] + ':' + r['sp']:<24} {pub:<28} {r['host']}")
             if len(groups) > 51:
-                print(f"... e mais {len(groups) - 51}. Use -csv para a lista completa ou reduza -janela.")
+                print(f"... e mais {len(groups) - 51}. Use csv para a lista completa ou reduza window.")
 
         if o.get("csv"):
             with open(o["csv"], "w", newline="", encoding="utf-8") as f:

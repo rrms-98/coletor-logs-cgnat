@@ -348,7 +348,7 @@ exportadores de NetFlow de tráfego (o log de blocos do A10 não tem destino, pr
                       "portas de destino nem bytes.\n\nAlternativas:\n"
                       "  netflow-query HOST --last 24h --top-source 20     assinantes com mais eventos\n"
                       "  netflow-query HOST --ip <IP_PRIVADO> --last 24h   histórico de um assinante\n"
-                      "  show ip <IP_PUBLICO> -port <PORTA> -date <DDMMAAAA> -hora <HH:MM:SS>   ofícios")
+                      "  show ip <IP_PUBLICO> port <PORTA> date <DD/MM/AAAA> hour <HH:MM:SS>   ofícios")
                 sys.exit(2)
             skipped = [h for h in hosts if h not in traffic]
             if skipped:
@@ -390,7 +390,7 @@ exportadores de NetFlow de tráfego (o log de blocos do A10 não tem destino, pr
             elif not rows:
                 print(f"Nenhum registro de {', '.join(hosts)} entre {start:%d/%m/%Y %H:%M:%S} e {end:%d/%m/%Y %H:%M:%S}.")
                 if args.nat_port is not None:
-                    print("Para atender ofícios use: show ip <IP> -port <PORTA> -date <DDMMAAAA> -hora <HH:MM:SS>")
+                    print("Para atender ofícios use: show ip <IP> port <PORTA> date <DD/MM/AAAA> hour <HH:MM:SS>")
                 rc = 1
             else:
                 print_table(shown, total, len(hosts) > 1)

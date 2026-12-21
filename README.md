@@ -4,7 +4,7 @@ Coletor NetFlow v9/IPFIX para guarda dos logs de CGNAT (alocação de blocos de 
 Marco Civil da Internet, com consulta rápida para atendimento a ofícios judiciais:
 
 ```bash
-show ip 203.0.113.214 -port 8000 -date 21/12/2026 -hora 13:30:00 -fuso UTC
+show ip 203.0.113.214 port 8000 date 21/12/2026 hour 13:30:00 timezone UTC
 ```
 
 ![Exemplo do comando show (dados fictícios)](docs/show-exemplo.png)
