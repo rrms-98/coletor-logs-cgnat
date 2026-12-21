@@ -77,7 +77,7 @@ OPT_DESC = {
     "--between": "tráfego entre dois IPs", "--summary": "resumo do período", "--filter": "filtro nfdump bruto",
     "--nat-ip": "IP público (pós-NAT)", "--nat-port": "porta pública", "--at": "data/hora do evento",
     "--window": "margem de --at", "--export": "csv ou json", "--limit": "máx. de registros",
-    "--order": "ordenação", "--no-time-filter": "não filtrar por horário do fluxo",
+    "--order": "ordenação (padrão flows)", "--time-filter": "análises: filtrar pelo horário do fluxo (NetFlow de tráfego)",
     # backup / retention
     "--host": "equipamento", "--dry-run": "só simular", "--days": "dias de retenção",
     "run": "executar backup incremental", "verify": "verificar integridade (SHA-256)",
@@ -173,7 +173,7 @@ def c_show(words, cur, prev):
 # ------------------------------------------------------------------ netflow-query
 QUERY_OPTS = ["--all", "--last", "--from", "--to", "--top-source", "--top-destination", "--top-conversations",
               "--protocols", "--ports", "--ip", "--between", "--summary", "--filter", "--nat-ip", "--nat-port",
-              "--at", "--window", "--export", "--limit", "--order", "--no-time-filter", "-h"]
+              "--at", "--window", "--export", "--limit", "--order", "--time-filter", "-h"]
 
 
 def c_query(words, cur, prev):

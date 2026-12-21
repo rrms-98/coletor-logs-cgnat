@@ -329,13 +329,13 @@ st.append(P("5. Consultas avançadas: netflow-query", "h1"))
 st.append(P("Para necessidades que o " + C("show") + " não cobre. Os logs dos A10 trazem só alocação/liberação "
             "de blocos (sem destino nem bytes), então as análises de tráfego (top IPs, protocolos) não se aplicam."))
 st += table(["Comando", "O que faz"], [
-    ["netflow-query &lt;A10&gt; --ip 100.64.12.83 --last 24h --no-time-filter",
+    ["netflow-query &lt;A10&gt; --ip 100.64.12.83 --last 24h",
      "Histórico de um <b>assinante</b> (IP privado): todos os blocos que recebeu"],
     ["netflow-query &lt;A10&gt; --nat-ip 203.0.113.214 --at \"2026-12-21 09:30:00\"",
      "Registros brutos de um IP público em volta de um horário"],
-    ["netflow-query &lt;A10&gt; --from \"2026-12-21 08:00\" --to \"2026-12-21 10:00\" --no-time-filter --export csv &gt; saida.csv",
+    ["netflow-query &lt;A10&gt; --from \"2026-12-21 08:00\" --to \"2026-12-21 10:00\" --export csv &gt; saida.csv",
      "Exporta um período em CSV"],
-    ["netflow-query --all --last 1h --no-time-filter", "Consulta em todos os A10"],
+    ["netflow-query --all --last 24h --top-source 10", "Assinantes com mais eventos, em todos os A10"],
 ], [104, 70], code_cols=(0,))
 st.append(P("Listar registros brutos de um arquivo (ex.: 21/12/2026 às 09h):", "body"))
 st.append(code("""docker exec netflow-collector nfdump \\

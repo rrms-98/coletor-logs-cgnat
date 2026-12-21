@@ -3,9 +3,16 @@
 
 O nfdump roda dentro do container do coletor (docker exec), lendo /data/<host>.
 Nenhum argumento do usuário passa por shell: tudo é lista de argumentos validados.
+
+Listagens (padrão, --ip, --between, --nat-ip, --filter) são filtradas pelo horário de RECEBIMENTO no
+coletor, que existe em todo registro – inclusive nos eventos NAT do A10, que não têm horário de início
+de fluxo. Análises agregadas (--top-*, --protocols, --ports, --summary) usam os arquivos horários do
+período (granularidade de 1 h); use --time-filter para filtrar pelo horário do fluxo (NetFlow de tráfego).
 """
 import argparse
+import csv
 import ipaddress
+import json
 import os
 import re
 import sys
@@ -15,6 +22,11 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import nflib as L  # noqa: E402
 
 DUR_RE = re.compile(r"^(\d+)([mhd])$")
+LFIELDS = ["tr", "evt", "pr", "sa", "sp", "xsa", "xsp", "pbstart", "pbend", "da", "dp", "byt", "pkt"]
+LFMT = "csv:" + ",".join("%" + f for f in LFIELDS)
+CREATE = {"1", "16", "ADD", "CREATE"}
+DELETE = {"2", "17", "DELETE", "DEL"}
+NULL_IP = {"0.0.0.0", "::", ""}
 
 
 def parse_dur(s):
@@ -51,27 +63,131 @@ def files_in_range(host, start, end):
     return [p for _, p in out]
 
 
-def nfdump(host, start, end, extra, filt=None, all_files=False, time_filter=True):
-    base = L.host_dir(host)
-    if all_files:
-        sel = ["-R", f"/data/{host}"]
-    else:
-        files = files_in_range(host, start, end)
-        if not files:
-            print(f"Nenhum arquivo finalizado de '{host}' no período {start:%d/%m/%Y %H:%M} – {end:%d/%m/%Y %H:%M}.")
-            print("Obs.: o arquivo da hora corrente só fica disponível para consulta após a rotação.")
-            return 1
-        sel = ["-M", f"/data/{host}", "-R", files[0] + (":" + files[-1] if len(files) > 1 else "")]
+def data_end(hosts):
+    """Fim do último arquivo finalizado (dados posteriores ainda estão na hora corrente)."""
+    rot = timedelta(seconds=int(L.ENV["ROTATION_SECONDS"]))
+    last = None
+    for h in hosts:
+        for root, _, files in os.walk(L.host_dir(h)):
+            for fn in files:
+                m = L.FILE_RE.match(fn)
+                if m:
+                    t = datetime.strptime(m.group(1), "%Y%m%d%H%M") + rot
+                    last = t if last is None or t > last else last
+    return last
+
+
+def selection(host, start, end):
+    files = files_in_range(host, start, end)
+    if not files:
+        return None
+    return ["-M", f"/data/{host}", "-R", files[0] + (":" + files[-1] if len(files) > 1 else "")]
+
+
+def nfdump_aggregate(host, start, end, extra, filt=None, time_filter=False):
+    """Análises agregadas: saída do nfdump direto na tela."""
+    sel = selection(host, start, end)
+    if sel is None:
+        print(f"Nenhum arquivo finalizado de '{host}' no período {start:%d/%m/%Y %H:%M} – {end:%d/%m/%Y %H:%M}.")
+        return 1
     tw = f"{start:%Y/%m/%d.%H:%M:%S}-{end:%Y/%m/%d.%H:%M:%S}"
-    # Registros de evento NAT não têm first/last seen: com "-t" seriam descartados. Nesses casos a
-    # seleção é só pelos arquivos horários.
     cmd = ["docker", "exec", L.CONTAINER, "nfdump", *sel, *(["-t", tw] if time_filter else []), *extra]
     if filt:
         cmd.append(filt)
     if os.environ.get("NETFLOW_DEBUG"):
         print("DEBUG:", cmd, file=sys.stderr)
-    r = L.run(cmd, capture=False, timeout=3600)
-    return r.returncode
+    sys.stdout.flush()  # o nfdump escreve direto no terminal: manter a ordem das mensagens
+    return L.run(cmd, capture=False, timeout=3600).returncode
+
+
+def fetch(host, start, end, filt=None):
+    """Registros do host no período (pelo horário de recebimento). None se não há arquivos."""
+    sel = selection(host, start, end)
+    if sel is None:
+        return None
+    cmd = ["docker", "exec", L.CONTAINER, "nfdump", *sel, "-q", "-o", LFMT]
+    if filt:
+        cmd.append(filt)
+    if os.environ.get("NETFLOW_DEBUG"):
+        print("DEBUG:", cmd, file=sys.stderr)
+    r = L.run(cmd, timeout=3600)
+    if r.returncode != 0:
+        raise RuntimeError(f"nfdump falhou em {host}: {(r.stderr or r.stdout).strip()[:300]}")
+    out = []
+    for parts in csv.reader(r.stdout.splitlines()):
+        if len(parts) != len(LFIELDS):
+            continue
+        d = dict(zip(LFIELDS, (p.strip() for p in parts)))
+        try:
+            t = datetime.strptime(d["tr"][:23], "%Y-%m-%d %H:%M:%S.%f")
+        except ValueError:
+            continue
+        if start <= t <= end:
+            d["_t"], d["host"] = t, host
+            out.append(d)
+    return out
+
+
+def to_int(s):
+    try:
+        return int(s)
+    except (TypeError, ValueError):
+        return 0
+
+
+def port_ok(d, port):
+    a, b = to_int(d["pbstart"]), to_int(d["pbend"])
+    return to_int(d["xsp"]) == port or (b > 0 and a <= port <= b)
+
+
+def evname(d):
+    pb = to_int(d["pbend"]) > 0
+    if d["evt"] in CREATE:
+        return "alocação" if pb else "criação NAT"
+    if d["evt"] in DELETE:
+        return "liberação" if pb else "remoção NAT"
+    return "-" if d["evt"] in ("", "0") else d["evt"]
+
+
+def public(d):
+    if d["xsa"] in NULL_IP:
+        return "-"
+    if to_int(d["pbend"]) > 0:
+        return f"{d['xsa']}:{d['pbstart']}-{d['pbend']}"
+    return f"{d['xsa']}:{d['xsp']}"
+
+
+def print_table(rows, total, multi):
+    has_nat = any(d["xsa"] not in NULL_IP for d in rows)
+    has_dst = any(d["da"] not in NULL_IP for d in rows)
+    cols = [("HORÁRIO (recebido)", lambda d: d["_t"].strftime("%d/%m/%Y %H:%M:%S.%f")[:-3], 23)]
+    if multi:
+        cols.append(("EQUIPAMENTO", lambda d: d["host"], 0))
+    if has_nat:
+        cols.append(("EVENTO", evname, 0))
+    cols.append(("ORIGEM (privado)", lambda d: d["sa"] + (f":{d['sp']}" if d["sp"] not in ("0", "") else ""), 0))
+    if has_nat:
+        cols.append(("PÚBLICO / BLOCO", public, 0))
+    if has_dst:
+        cols += [("DESTINO", lambda d: f"{d['da']}:{d['dp']}", 0), ("PROTO", lambda d: d["pr"], 0),
+                 ("BYTES", lambda d: d["byt"], 0)]
+    cells = [[f(d) for _, f, _ in cols] for d in rows]
+    widths = [max([len(h)] + [len(c[i]) for c in cells]) for i, (h, _, _) in enumerate(cols)]
+    print("  ".join(h.ljust(w) for (h, _, _), w in zip(cols, widths)))
+    for c in cells:
+        print("  ".join(v.ljust(w) for v, w in zip(c, widths)).rstrip())
+    shown = len(rows)
+    print(f"\n{total} registro(s) no período" + (f" – mostrando os {shown} primeiros (use --limit N ou --export csv)"
+                                                 if shown < total else ""))
+
+
+EXPORT_COLS = [("horario_recebido", lambda d: d["_t"].strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]),
+               ("equipamento", lambda d: d["host"]), ("evento", evname), ("proto", lambda d: d["pr"]),
+               ("ip_origem", lambda d: d["sa"]), ("porta_origem", lambda d: d["sp"]),
+               ("ip_publico", lambda d: d["xsa"]), ("porta_publica", lambda d: d["xsp"]),
+               ("bloco_inicio", lambda d: d["pbstart"]), ("bloco_fim", lambda d: d["pbend"]),
+               ("ip_destino", lambda d: d["da"]), ("porta_destino", lambda d: d["dp"]),
+               ("bytes", lambda d: d["byt"]), ("pacotes", lambda d: d["pkt"])]
 
 
 def ipfilter(ip):
@@ -81,17 +197,18 @@ def ipfilter(ip):
 def main():
     p = argparse.ArgumentParser(prog="netflow-query", description="Consultas NetFlow por equipamento (nfdump)",
                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog="""
-exemplos:
-  netflow-query a10-matriz --last 1h
-  netflow-query a10-matriz --last 24h --top-source 20
-  netflow-query a10-matriz --top-destination 20
-  netflow-query a10-matriz --protocols
-  netflow-query a10-matriz --ports
-  netflow-query a10-matriz --ip 100.64.1.10
-  netflow-query a10-matriz --between 100.64.1.10 8.8.8.8
+exemplos (logs de CGNAT do A10):
+  netflow-query a10-matriz --last 3h                         últimos registros (alocações/liberações)
+  netflow-query a10-matriz --ip 100.64.1.10 --last 24h       histórico de um assinante
+  netflow-query a10-matriz --nat-ip 203.0.113.10 --last 24h  quem usou um IP público
+  netflow-query a10-matriz --nat-ip 203.0.113.10 --nat-port 40123 --at "2026-12-21 08:45:10"
   netflow-query a10-matriz --from "2026-12-21 08:00" --to "2026-12-21 10:00" --export csv > saida.csv
-  netflow-query a10-matriz --nat-ip 203.0.113.147 --nat-port 40123 --at "2026-12-21 08:45:10"
-  netflow-query --all --last 1h --top-source 10      (consulta global explícita)
+  netflow-query a10-matriz --last 24h --summary              total de registros
+  netflow-query a10-matriz --last 24h --top-source 20        assinantes com mais eventos
+  netflow-query --all --last 24h --top-source 10             todos os equipamentos
+Para ofícios use o comando show (estado do bloco, lacunas de coleta).
+--top-destination, --top-conversations, --protocols, --ports e --between só fazem sentido com
+exportadores de NetFlow de tráfego (o log de blocos do A10 não tem destino, protocolo nem bytes).
 """)
     p.add_argument("host", nargs="?")
     p.add_argument("--all", action="store_true", help="consulta global em todos os hosts")
@@ -102,18 +219,22 @@ exemplos:
     a.add_argument("--top-source", type=int, metavar="N"); a.add_argument("--top-destination", type=int, metavar="N")
     a.add_argument("--top-conversations", type=int, metavar="N")
     a.add_argument("--protocols", action="store_true"); a.add_argument("--ports", action="store_true")
-    a.add_argument("--ip", help="fluxos de/para um IP"); a.add_argument("--between", nargs=2, metavar=("IP1", "IP2"))
-    a.add_argument("--summary", action="store_true", help="volume total (bytes/pacotes/fluxos) no período")
-    a.add_argument("--filter", help="filtro nfdump bruto (avançado), ex.: 'proto tcp and dst port 443'")
-    n = p.add_argument_group("CGNAT (atendimento a ofícios)")
-    n.add_argument("--nat-ip", help="IP público (pós-NAT)"); n.add_argument("--nat-port", type=int, help="porta pública")
-    n.add_argument("--at", help="data/hora do evento informada no ofício"); n.add_argument("--window", default="10m",
+    a.add_argument("--ip", help="registros de/para um IP (ex.: IP privado do assinante)")
+    a.add_argument("--between", nargs=2, metavar=("IP1", "IP2"))
+    a.add_argument("--summary", action="store_true", help="totais do período")
+    a.add_argument("--filter", help="filtro nfdump bruto (avançado), ex.: 'src ip 100.64.1.10'")
+    n = p.add_argument_group("CGNAT")
+    n.add_argument("--nat-ip", help="IP público (pós-NAT)")
+    n.add_argument("--nat-port", type=int, help="porta pública (acha também o bloco que a contém)")
+    n.add_argument("--at", help="data/hora de referência"); n.add_argument("--window", default="10m",
                    help="margem antes/depois de --at (padrão 10m)")
-    p.add_argument("--export", choices=["csv", "json"], help="formato de saída")
-    p.add_argument("--limit", type=int, default=100, help="máx. de registros listados (padrão 100)")
-    p.add_argument("--order", choices=["bytes", "packets", "flows"], default="bytes")
-    p.add_argument("--no-time-filter", action="store_true",
-                   help="não filtrar por horário do fluxo (use se só houver eventos NAT, sem first/last seen)")
+    p.add_argument("--export", choices=["csv", "json"], help="formato de saída (listagens)")
+    p.add_argument("--limit", type=int, default=None, help="máx. de registros na tela (padrão 100; exportação: todos)")
+    p.add_argument("--order", choices=["flows", "bytes", "packets"], default="flows",
+                   help="ordenação das análises (padrão flows = quantidade de registros)")
+    p.add_argument("--time-filter", action="store_true",
+                   help="análises: filtrar pelo horário do fluxo (NetFlow de tráfego; descarta eventos NAT)")
+    p.add_argument("--no-time-filter", action="store_true", help=argparse.SUPPRESS)  # compatibilidade
     args = p.parse_args()
 
     try:
@@ -142,59 +263,83 @@ exemplos:
             raise ValueError("Período inválido (início >= fim).")
 
         filt = None
-        extra = []
         if args.nat_ip:
-            nip = ipfilter(args.nat_ip)
-            filt = f"src nat ip {nip}"
-            if args.nat_port:
-                if not 0 < args.nat_port < 65536:
-                    raise ValueError("Porta inválida")
-                filt += f" and src nat port {args.nat_port}"
-            extra = ["-o", "fmt:%tevt %evt %pr %sa %sp -> %xsa %xsp %pbstart %pbend %da %dp", "-c", str(args.limit * 100)]
+            filt = f"src nat ip {ipfilter(args.nat_ip)}"
         elif args.ip:
             filt = f"host {ipfilter(args.ip)}"
         elif args.between:
-            a1, a2 = ipfilter(args.between[0]), ipfilter(args.between[1])
-            filt = f"host {a1} and host {a2}"
+            filt = f"host {ipfilter(args.between[0])} and host {ipfilter(args.between[1])}"
+        if args.nat_port is not None and not 0 < args.nat_port < 65536:
+            raise ValueError("Porta inválida")
         if args.filter:
             if any(ch in args.filter for ch in ";`$|&<>\n"):
                 raise ValueError("Caracteres não permitidos no filtro.")
             filt = f"({filt}) and ({args.filter})" if filt else args.filter
 
-        order = args.order
+        o = args.order
+        agg = None
         if args.top_source:
-            extra = ["-s", f"srcip/{order}", "-n", str(args.top_source)]
+            agg = ["-s", f"srcip/{o}", "-n", str(args.top_source)]
         elif args.top_destination:
-            extra = ["-s", f"dstip/{order}", "-n", str(args.top_destination)]
+            agg = ["-s", f"dstip/{o}", "-n", str(args.top_destination)]
         elif args.top_conversations:
-            extra = ["-A", "srcip,dstip", "-O", order, "-n", str(args.top_conversations)]
+            agg = ["-A", "srcip,dstip", "-O", o, "-n", str(args.top_conversations)]
         elif args.protocols:
-            extra = ["-s", f"proto/{order}", "-n", "50"]
+            agg = ["-s", f"proto/{o}", "-n", "50"]
         elif args.ports:
-            extra = ["-s", f"srcport/{order}", "-s", f"dstport/{order}", "-n", "20"]
+            agg = ["-s", f"srcport/{o}", "-s", f"dstport/{o}", "-n", "20"]
         elif args.summary:
-            extra = ["-I"]
-        elif not extra:
-            extra = ["-O", "tstart", "-c", str(args.limit)]
+            agg = ["-I"]
 
-        if args.export == "csv":
-            extra += ["-o", "csv"] if "-o" not in extra else []
-            if "-o" in extra and extra[extra.index("-o") + 1] != "csv":
-                extra[extra.index("-o") + 1] = "csv"
-        elif args.export == "json":
-            if "-o" in extra:
-                extra[extra.index("-o") + 1] = "json"
-            else:
-                extra += ["-o", "json"]
-
+        last = data_end(hosts)
         rc = 0
-        for h in hosts:
-            if len(hosts) > 1 and not args.export:
-                print(f"\n===== {h} =====")
-            rc |= nfdump(h, start, end, extra, filt, time_filter=not args.nat_ip and not args.no_time_filter)
-        L.admin_log("query", f"hosts={','.join(hosts)} period={start:%Y-%m-%dT%H:%M}/{end:%Y-%m-%dT%H:%M} filter={filt!r} extra={' '.join(extra)}")
+        if agg is not None:
+            if not args.time_filter and not args.summary:
+                print(f"Período por arquivos horários: {start:%d/%m/%Y %H}h – {end:%d/%m/%Y %H}h "
+                      "(registros de CGNAT não têm horário de fluxo)\n")
+            for h in hosts:
+                if len(hosts) > 1:
+                    print(f"\n===== {h} =====")
+                rc |= nfdump_aggregate(h, start, end, agg, filt, time_filter=args.time_filter)
+        else:
+            rows, nofiles = [], []
+            for h in hosts:
+                got = fetch(h, start, end, filt)
+                if got is None:
+                    nofiles.append(h)
+                else:
+                    rows += got
+            if args.nat_port is not None:
+                rows = [d for d in rows if port_ok(d, args.nat_port)]
+            rows.sort(key=lambda d: d["_t"])
+            total = len(rows)
+            limit = args.limit if args.limit is not None else (None if args.export else 100)
+            shown = rows[:limit] if limit else rows
+            if args.export == "csv":
+                wr = csv.writer(sys.stdout)
+                wr.writerow([c for c, _ in EXPORT_COLS])
+                for d in shown:
+                    wr.writerow([f(d) for _, f in EXPORT_COLS])
+            elif args.export == "json":
+                json.dump([{c: f(d) for c, f in EXPORT_COLS} for d in shown], sys.stdout, ensure_ascii=False, indent=1)
+                print()
+            elif not rows:
+                print(f"Nenhum registro de {', '.join(hosts)} entre {start:%d/%m/%Y %H:%M:%S} e {end:%d/%m/%Y %H:%M:%S}.")
+                if args.nat_port is not None:
+                    print("Para atender ofícios use: show ip <IP> -port <PORTA> -date <DDMMAAAA> -hora <HH:MM:SS>")
+                rc = 1
+            else:
+                print_table(shown, total, len(hosts) > 1)
+            if not args.export:
+                if nofiles and len(nofiles) == len(hosts):
+                    print("Nenhum arquivo finalizado no período.")
+                if last and end > last:
+                    print(f"Obs.: registros após {last:%d/%m/%Y %H:%M} ainda estão na hora corrente "
+                          "e ficam disponíveis após a virada da hora.")
+        L.admin_log("query", f"hosts={','.join(hosts)} period={start:%Y-%m-%dT%H:%M}/{end:%Y-%m-%dT%H:%M} "
+                             f"filter={filt!r} nat_port={args.nat_port} agg={' '.join(agg or [])}")
         sys.exit(rc)
-    except ValueError as e:
+    except (ValueError, RuntimeError) as e:
         sys.exit(f"ERRO: {e}")
 
 

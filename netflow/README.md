@@ -132,20 +132,37 @@ Implicação: a porta é aberta diretamente na VM – por isso o firewall acima.
 
 ## Consultas
 
+Exemplos testados com os logs de blocos de portas do A10 (`port-batch-v2-nat44`):
+
 ```bash
-netflow-query a10-matriz --last 1h
-netflow-query a10-matriz --last 24h --summary
-netflow-query a10-matriz --top-source 20
-netflow-query a10-matriz --top-destination 20
-netflow-query a10-matriz --top-conversations 20
-netflow-query a10-matriz --protocols
-netflow-query a10-matriz --ports
-netflow-query a10-matriz --ip 100.64.1.10
-netflow-query a10-matriz --between 100.64.1.10 8.8.8.8
+netflow-query a10-matriz --last 3h                          # alocações/liberações recentes
+netflow-query a10-matriz --ip 100.64.1.10 --last 24h        # histórico de um assinante (IP privado)
+netflow-query a10-matriz --nat-ip 203.0.113.10 --last 24h   # quem usou um IP público
+netflow-query a10-matriz --nat-ip 203.0.113.10 --nat-port 40123 --at "2026-12-21 08:45:10"
 netflow-query a10-matriz --from "2026-12-21 08:00" --to "2026-12-21 10:00" --export csv > saida.csv
-netflow-query a10-matriz --filter "proto tcp and dst port 443"
-netflow-query --all --last 1h --top-source 10          # consulta global explícita
+netflow-query a10-matriz --last 24h --export json > saida.json
+netflow-query a10-matriz --last 24h --summary               # total de registros
+netflow-query a10-matriz --last 24h --top-source 20         # assinantes com mais eventos
+netflow-query --all --last 24h --limit 50                   # todos os equipamentos juntos
+netflow-query a10-matriz --filter "src ip 100.64.1.10" --last 24h   # filtro nfdump bruto
 ```
+
+```text
+HORÁRIO (recebido)       EVENTO     ORIGEM (privado)  PÚBLICO / BLOCO
+21/12/2026 09:20:05.286  alocação   100.64.12.83      203.0.113.214:7936-8191
+21/12/2026 09:30:31.301  liberação  100.64.12.83      203.0.113.214:7936-8191
+```
+
+- **Listagens** (padrão, `--ip`, `--nat-ip`, `--filter`) são filtradas pelo **horário de recebimento** no
+  coletor, com precisão de segundos. `--nat-port` encontra também o **bloco** que contém a porta.
+  Na tela aparecem 100 registros (`--limit N`); `--export csv|json` exporta todos, com IP público e bloco.
+- **Análises** (`--summary`, `--top-source`) usam os arquivos horários do período (granularidade de 1 h) e
+  são ordenadas pela quantidade de registros (`--order flows`).
+- Os dados da **hora corrente** só ficam disponíveis após a virada da hora.
+- `--top-destination`, `--top-conversations`, `--protocols`, `--ports`, `--between` e filtros por
+  destino/protocolo/bytes só fazem sentido com exportadores de **NetFlow de tráfego**: o log de blocos do
+  A10 não tem destino, protocolo nem bytes. Para esses exportadores, `--time-filter` filtra pelo horário
+  do fluxo.
 
 ### CGNAT – atendimento a ofícios (`cgnat` / `show`)
 
@@ -154,7 +171,7 @@ show ip 203.0.113.10 -port 25789 -date 17022026 -hora 17:15:16
 show ip 203.0.113.10 -port 25789 -date 17/02/2026 -hora 17:15:16 -fuso UTC     # horário do ofício em UTC
 show ip 203.0.113.10 -port 25789 -date 17022026 -hora 17:15:16 -fuso -03       # horário de Brasília
 show ip 203.0.113.10 -date 17022026 -hora 17:15:16                             # sem porta: todos do IP
-show ip 203.0.113.10 -port 25789 -date 17022026 -hora 17:15:16 -janela 30m -csv /root/oficio.csv
+show ip 203.0.113.10 -port 25789 -date 17022026 -hora 17:15:16 -csv /root/oficio.csv
 show ip 203.0.113.10 -port 25789 -date 17022026 -hora 17:15:16 -host a10-matriz
 ```
 
@@ -171,7 +188,8 @@ show ip 203.0.113.10 -port 25789 -date 17022026 -hora 17:15:16 -host a10-matriz
 - `-fuso` converte o horário do ofício para o fuso da VM e mostra os horários nos dois fusos.
 - Toda consulta fica registrada em `logs/admin.log`.
 
-Alternativa avançada: `netflow-query HOST --nat-ip IP --nat-port P --at "AAAA-MM-DD HH:MM:SS"`.
+Para ver os eventos brutos em volta de um horário: `netflow-query HOST --nat-ip IP --nat-port P --at "AAAA-MM-DD HH:MM:SS"`
+(lista os eventos; a decisão de quem usava a porta é do `show`).
 
 ## Rotação, retenção e disco
 
