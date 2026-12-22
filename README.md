@@ -20,6 +20,8 @@ verificando se houve lacuna de coleta no intervalo.
 - Firewall nftables liberando só os exportadores cadastrados
 - Retenção configurável, backup incremental com SHA-256 e restauração
 - Diagnóstico completo (`netflow-diagnostics`), consultas avançadas (`netflow-query`)
+- **Redundância com dois servidores**: os dois coletam ao mesmo tempo e se sincronizam (`netflow-sync`); a
+  consulta em qualquer um deles soma os dados dos dois
 - Configuração NetFlow do A10 gerada ao cadastrar o equipamento
 
 ## Estrutura
@@ -31,13 +33,30 @@ verificando se houve lacuna de coleta no intervalo.
 | `Guia-Operadores-CGNAT.pdf` | guia resumido para operadores |
 | `tools/gerar_guia_pdf.py` | gera o guia em PDF (reportlab) |
 
-## Instalação (Debian 13 com Docker)
+## Instalação (Debian 13)
+
+O instalador instala o Docker se ele não existir.
+
+### Um servidor
 
 ```bash
-git clone <este repositório> && cd <repositório>/netflow
+wget -O cgnat.tar.gz https://github.com/rrms-98/coletor-logs-cgnat/archive/refs/heads/main.tar.gz
+tar -xzf cgnat.tar.gz && cd coletor-logs-cgnat-main/netflow
 sudo bash install.sh            # cria /opt/netflow, .env, timers e sobe o coletor
 sudo netflow-hosts add          # cadastra o A10 e mostra a configuração para colar nele
 ```
+
+### Segundo servidor (redundância)
+
+Com o primeiro já instalado nesta versão, baixe o projeto na VM nova da mesma forma e execute:
+
+```bash
+sudo bash install.sh --peer IP_DO_PRIMEIRO --peer-user USUARIO_SSH
+```
+
+Ele copia o cadastro e a configuração do primeiro, ativa a sincronização nos dois sentidos e mostra o segundo
+monitor para **acrescentar** em cada A10 (o monitor atual continua). São no máximo dois servidores por conjunto.
+Detalhes em [netflow/README.md](netflow/README.md#redundância-dois-coletores).
 
 Todos os IPs, nomes de equipamentos e assinantes nos exemplos são fictícios
 (faixas de documentação 192.0.2.0/24 e 203.0.113.0/24).
