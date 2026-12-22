@@ -22,7 +22,8 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import nflib as L  # noqa: E402
 
 DUR_RE = re.compile(r"^(\d+)([mhd])$")
-LFIELDS = ["tr", "evt", "pr", "sa", "sp", "xsa", "xsp", "pbstart", "pbend", "da", "dp", "byt", "pkt"]
+LFIELDS = ["tr", "evt", "pr", "sa", "sp", "xsa", "xsp", "pbstart", "pbend", "da", "dp", "byt", "pkt",
+           "tevt", "ts", "te"]
 LFMT = "csv:" + ",".join("%" + f for f in LFIELDS)
 CREATE = {"1", "16", "ADD", "CREATE"}
 DELETE = {"2", "17", "DELETE", "DEL"}
@@ -147,9 +148,29 @@ def fetch(host, start, end, filt=None):
         except ValueError:
             continue
         if start <= t <= end:
-            d["_t"], d["host"] = t, host
+            d["_t"], d["host"], d["_col"] = t, L.base_name(host), host
             out.append(d)
     return out
+
+
+def event_key(d):
+    """Identidade do registro, igual nos dois coletores (o horário de recebimento difere entre eles)."""
+    if not (L.valid_ts(d["tevt"]) or L.valid_ts(d["ts"])):
+        return None
+    return (d["host"], *(d[f] for f in LFIELDS if f != "tr"))
+
+
+def fetch_host(name, start, end, filt=None):
+    """Registros do equipamento somando os dois coletores, sem repetir. None se não há arquivos."""
+    got = [r for r in (fetch(d, start, end, filt) for d in L.physical_dirs(name)) if r is not None]
+    return L.merge_records([r for g in got for r in g], event_key) if got else None
+
+
+def fullest_dir(name, start, end):
+    """Para totais (o nfdump não elimina repetidos entre diretórios): o coletor com mais dados no período."""
+    def size(d):
+        return sum(os.path.getsize(os.path.join(L.host_dir(d), f)) for f in files_in_range(d, start, end))
+    return max(L.physical_dirs(name), key=size)
 
 
 def to_int(s):
@@ -286,8 +307,7 @@ exportadores de NetFlow de tráfego (o log de blocos do A10 não tem destino, pr
 
     try:
         data = L.load_hosts()
-        known = sorted({h["name"] for h in data["hosts"]} |
-                       {d for d in os.listdir(L.DATA_DIR) if os.path.isdir(L.host_dir(d))})
+        known = L.logical_hosts(data)
         if args.all:
             hosts = known
         else:
@@ -341,7 +361,7 @@ exportadores de NetFlow de tráfego (o log de blocos do A10 não tem destino, pr
         # análises de tráfego não se aplicam ao log de blocos de portas do CGNAT
         used = [flag for attr, flag in TRAFFIC_ONLY.items() if getattr(args, attr)]
         if used:
-            traffic = [h for h in hosts if has_traffic(h, start, end)]
+            traffic = [h for h in hosts if any(has_traffic(d, start, end) for d in L.physical_dirs(h))]
             if not traffic:
                 print(f"{used[0]} não se aplica a {', '.join(hosts)}: no período os registros são eventos de "
                       "alocação/liberação de blocos de portas do CGNAT,\nque não têm destino, protocolo, "
@@ -355,7 +375,10 @@ exportadores de NetFlow de tráfego (o log de blocos do A10 não tem destino, pr
                 print(f"Ignorados (só eventos de CGNAT, sem dados de tráfego): {', '.join(skipped)}")
             hosts = traffic
 
-        last = data_end(hosts)
+        last = data_end([d for h in hosts for d in L.physical_dirs(h)])
+        late = L.sync_warning()
+        if late:
+            print(f"AVISO: {late}.", file=sys.stderr)
         rc = 0
         if agg is not None:
             if not args.time_filter and not args.summary:
@@ -364,11 +387,14 @@ exportadores de NetFlow de tráfego (o log de blocos do A10 não tem destino, pr
             for h in hosts:
                 if len(hosts) > 1:
                     print(f"\n===== {h} =====")
-                rc |= nfdump_aggregate(h, start, end, agg, filt, time_filter=args.time_filter)
+                d = fullest_dir(h, start, end)
+                if len(L.physical_dirs(h)) > 1:
+                    print(f"(totais do coletor com mais dados no período: {'o outro' if L.is_peer(d) else 'este'} servidor)")
+                rc |= nfdump_aggregate(d, start, end, agg, filt, time_filter=args.time_filter)
         else:
             rows, nofiles = [], []
             for h in hosts:
-                got = fetch(h, start, end, filt)
+                got = fetch_host(h, start, end, filt)
                 if got is None:
                     nofiles.append(h)
                 else:

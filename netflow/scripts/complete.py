@@ -40,7 +40,7 @@ def registered(state=None, describe=False):
 def data_hosts():
     try:
         L = nflib()
-        return sorted(d for d in os.listdir(L.DATA_DIR) if os.path.isdir(L.host_dir(d)))
+        return sorted({L.base_name(d) for d in L.data_dirs()})
     except Exception:
         return []
 
@@ -127,7 +127,8 @@ def c_hosts(words, cur, prev):
         for n in orphans():
             try:
                 L = nflib()
-                size, count = L.dir_usage(L.host_dir(n))
+                usage = [L.dir_usage(L.host_dir(d)) for d in L.physical_dirs(n)]
+                size, count = sum(u[0] for u in usage), sum(u[1] for u in usage)
                 out.append((n, f"histórico de host removido: {count} arquivos, {L.human(size)}"))
             except Exception:
                 out.append(n)
@@ -233,7 +234,14 @@ def c_retention(words, cur, prev):
     return unused(["--dry-run", "--days"], words)
 
 
-PROGS = {"netflow-hosts": c_hosts, "show": c_show, "cgnat": c_show, "netflow-query": c_query,
+def c_sync(words, cur, prev):
+    if len(words) == 1:
+        return [("run", "sincronizar agora"), ("status", "situação da redundância"),
+                ("resolve", "cadastro alterado nos dois servidores"), ("unpair", "desfazer o par")]
+    return ["local", "par"] if words[0] == "resolve" and len(words) == 2 else []
+
+
+PROGS = {"netflow-sync": c_sync, "netflow-hosts": c_hosts, "show": c_show, "cgnat": c_show, "netflow-query": c_query,
          "netflow-backup": c_backup, "netflow-retention": c_retention}
 
 

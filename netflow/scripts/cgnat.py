@@ -219,7 +219,7 @@ def query_host(host, nat_ip, start, end):
         rec = dict(zip(FIELDS, [p.strip() for p in parts]))
         if not rec["tevt"][:1].isdigit():
             continue  # cabeçalho
-        rec["host"] = host
+        rec["host"], rec["_col"] = L.base_name(host), host
         rec["_ts"] = parse_ts(rec["ts"]); rec["_te"] = parse_ts(rec["te"])
         # horário do registro: evento NAT > início do fluxo > recebimento no coletor
         rec["_t"] = parse_ts(rec["tevt"]) or rec["_ts"] or parse_ts(rec["tr"])
@@ -228,6 +228,13 @@ def query_host(host, nat_ip, start, end):
         if rec["_t"] and start <= rec["_t"] <= end:
             rows.append(rec)
     return rows
+
+
+def event_key(r):
+    """Identidade do evento, igual nos dois coletores (não usa o horário de recebimento)."""
+    if r["_time_src"] == "recebimento":
+        return None
+    return (r["host"], *(r[f] for f in FIELDS if f not in ("tr", "ra")))
 
 
 def analyse(matches, at):
@@ -306,7 +313,7 @@ def block_events(hosts, nat_ip, port, s, e):
         for r in query_host(h, nat_ip, s, e) or []:
             if is_event(r) and port_match(r, port)[0]:
                 out.append(r)
-    return out
+    return L.merge_records(out, event_key)
 
 
 def last_before(hosts, nat_ip, port, at, floor):
@@ -593,7 +600,8 @@ def report_block(o, hosts, nat_ip, port, at, w, tz_in, tz_vm):
             print(f"  Coleta contínua: nenhuma lacuna > {GAP.seconds} s entre {S(a)} e {S(b)}")
         if st["seqfail"]:
             print(f"  Atenção: {st['seqfail']} falha(s) de sequência NetFlow nos arquivos desse intervalo "
-                  "(perda de pacotes ou reinício do coletor)")
+                  "(perda de pacotes ou reinício do coletor)"
+                  + (" – soma dos dois coletores; só falta registro se os dois perderam" if any(map(L.is_peer, hosts)) else ""))
     for n in st["notes"]:
         print(f"Obs.: {n}")
     ref = sub or st["prev"] or st["next"]
@@ -671,9 +679,8 @@ def fmt_dt(dt, tz_in, tz_vm):
 
 
 def all_hosts():
-    data = L.load_hosts()
-    return sorted({h["name"] for h in data["hosts"]} |
-                  {d for d in os.listdir(L.DATA_DIR) if os.path.isdir(L.host_dir(d))})
+    """Diretórios de dados de todos os equipamentos (inclui as cópias do outro coletor)."""
+    return [d for h in L.logical_hosts(L.load_hosts()) for d in L.physical_dirs(h)]
 
 
 def main():
@@ -704,14 +711,15 @@ def main():
         w = parse_dur(o.get("janela", "10m"))
         start, end = at - w, at + w
 
-        known = all_hosts()
+        known = L.logical_hosts(L.load_hosts())
         if o.get("host"):
             L.validate_name(o["host"])
             if o["host"] not in known:
                 raise ValueError(f"host desconhecido: {o['host']} (hosts: {', '.join(known)})")
-            hosts = [o["host"]]
+            hosts = L.physical_dirs(o["host"])
         else:
-            hosts = known
+            hosts = all_hosts()
+        names = list(dict.fromkeys(map(L.base_name, hosts)))
 
         print(f"\n{LINE}\nCONSULTA CGNAT\n{LINE}")
         print(f"IP público ....: {nat_ip}" + (f"   Porta: {port}" if port else "   Porta: (todas)"))
@@ -720,7 +728,11 @@ def main():
         if tz_in:
             print(f"Horário na VM .: {at:%d/%m/%Y %H:%M:%S} ({L.ENV.get('TZ', '')})")
         print(f"Janela ........: {start:%d/%m/%Y %H:%M:%S} até {end:%d/%m/%Y %H:%M:%S}")
-        print(f"Equipamentos ..: {', '.join(hosts)}\n{'-' * 66}")
+        print(f"Equipamentos ..: {', '.join(names)}"
+              + (" (dados dos dois coletores)" if any(map(L.is_peer, hosts)) else "") + f"\n{'-' * 66}")
+        late = L.sync_warning()
+        if late:
+            print(f"AVISO: {late}; o resultado pode não incluir registros que só ele tem.")
 
         if port is not None:
             # com porta: estado do bloco no instante (último evento antes, seguinte depois, lacunas de coleta)
@@ -738,7 +750,7 @@ def main():
                     if ok:
                         r["_how"] = how
                         found.append(r)
-            return found, nofiles
+            return L.merge_records(found, event_key), nofiles
 
         matches, no_files = collect(start, end)
         groups = analyse(matches, at) if matches else []
@@ -752,7 +764,7 @@ def main():
                     matches, groups, no_files, extended = m2, g2, nf2, True
 
         if no_files and not matches:
-            print(f"Sem arquivos no período para: {', '.join(no_files)}")
+            print(f"Sem arquivos no período para: {', '.join(dict.fromkeys(map(L.base_name, no_files)))}")
 
         if not matches:
             print("\nNENHUM REGISTRO ENCONTRADO para os parâmetros informados.")

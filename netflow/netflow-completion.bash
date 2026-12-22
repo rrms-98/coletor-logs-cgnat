@@ -12,6 +12,6 @@ _netflow_complete() {
         COMPREPLY=( $out )
     fi
 }
-complete -F _netflow_complete netflow-hosts netflow-query netflow-backup netflow-retention show cgnat
+complete -F _netflow_complete netflow-hosts netflow-query netflow-backup netflow-retention netflow-sync show cgnat
 # lista as opções já no primeiro TAB (em vez de exigir dois)
 [[ $- == *i* ]] && bind 'set show-all-if-ambiguous on' 2>/dev/null

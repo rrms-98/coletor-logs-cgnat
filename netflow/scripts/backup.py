@@ -2,7 +2,7 @@
 """Backup incremental dos históricos NetFlow + configuração.
 
 Estrutura no destino (BACKUP_DIR, pode ser um NFS/CIFS/disco externo montado):
-  BACKUP_DIR/data/<host>/AAAA/MM/DD/HH/nfcapd.YYYYMMDDHHMM   (espelho incremental, só arquivos finalizados)
+  BACKUP_DIR/data/<host>/AAAA/MM/DD/nfcapd.YYYYMMDDHHMM   (espelho incremental, só arquivos finalizados)
   BACKUP_DIR/data/<host>/SHA256SUMS                          (hash de cada arquivo copiado)
   BACKUP_DIR/config/config-AAAAMMDD-HHMMSS.tar.gz            (hosts.json, .env, compose, generated)
 
@@ -81,10 +81,16 @@ def do_run():
                 if not L.FILE_RE.match(fn):
                     continue  # ignora nfcapd.current.* e .nfstat
                 rel = os.path.relpath(os.path.join(root, fn), src)
-                if rel in sums and os.path.exists(os.path.join(dst, rel)):
-                    continue
+                sp = os.path.join(src, rel); dp = os.path.join(dst, rel)
                 try:
-                    sp = os.path.join(src, rel); dp = os.path.join(dst, rel)
+                    if rel in sums and os.path.exists(dp):
+                        # se o coletor reinicia no meio da hora, o arquivo da hora é fechado e depois recebe o
+                        # restante: a cópia feita nesse intervalo é menor e precisa ser refeita
+                        a, b = os.path.getsize(sp), os.path.getsize(dp)
+                        if a < b:
+                            log(f"AVISO host={host} arquivo={rel}: origem menor que o backup ({a} < {b}); backup mantido")
+                        if a <= b:
+                            continue
                     os.makedirs(os.path.dirname(dp), exist_ok=True)
                     shutil.copy2(sp, dp + ".part")
                     hs, hd = sha256(sp), sha256(dp + ".part")
@@ -166,9 +172,12 @@ def do_restore_config(tgz):
             p = os.path.join(L.BASE, rel)
             if os.path.exists(p):
                 t.add(p, arcname=rel)
+    old = L.load_hosts().get("revision") or {}
     with tarfile.open(tgz) as t:
         members = [m for m in t.getmembers() if m.name in (".env", "config/hosts.json")]
         t.extractall(L.BASE, members=members, filter="data")
+    if L.ENV.get("PEER_ADDR"):  # vale como alteração nova, senão o outro coletor desfaria a restauração
+        L.save_hosts(L.load_hosts(), extra_history=[*old.get("history", []), old.get("id", "")])
     log(f"configuração restaurada de {tgz} (cópia anterior: {keep}); execute: sudo netflow-hosts apply")
     L.admin_log("restore-config", f"from={tgz}")
     return 0

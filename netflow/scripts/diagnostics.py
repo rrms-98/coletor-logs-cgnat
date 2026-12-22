@@ -110,6 +110,14 @@ def main():
         else:
             check(f"Dados de {h['name']} ({h['ip']})", "OK", f"última gravação há {L.ago(m)}: {os.path.relpath(p, L.DATA_DIR)}")
 
+    if L.ENV.get("PEER_ADDR"):
+        sy = L.sync_state()
+        late = L.sync_warning(sy)
+        check(f"Redundância com {L.ENV['PEER_ADDR']}", "FALHA" if late else "AVISO" if sy.get("error") else "OK",
+              late or sy.get("error") or f"sincronizado há {L.ago(sy.get('last_ok'))}")
+        for w in sy.get("warnings", []):
+            check("Redundância", "AVISO", w)
+
     r = L.run(["docker", "logs", "--since", "24h", L.CONTAINER])
     lines = (r.stdout + r.stderr).splitlines()
     stats = [l for l in lines if l.startswith("Ident:")]

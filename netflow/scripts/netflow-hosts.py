@@ -33,7 +33,7 @@ def flow_state(h):
 
 # ------------------------------------------------------------------ operações
 def op_add(name, ip, desc, enabled=True, apply=True):
-    name = L.validate_name(name)
+    name = L.validate_new_name(name)
     ip = L.validate_ip(ip)
     desc = L.validate_desc(desc)
     with L.locked():
@@ -73,22 +73,22 @@ def op_edit(name, new_name=None, new_ip=None, new_desc=None):
             changes.append("description")
         rename = None
         if new_name is not None and new_name.strip() and new_name.strip() != name:
-            nn = L.validate_name(new_name.strip())
+            nn = L.validate_new_name(new_name.strip())
             if L.find_host(data, nn):
                 raise ValueError(f"Já existe um host com o nome '{nn}'.")
-            if os.path.exists(L.host_dir(nn)):
-                raise ValueError(f"O diretório {L.host_dir(nn)} já existe; renomeação abortada para não misturar históricos.")
+            if L.rename_blocked(name, nn):
+                raise ValueError(f"O diretório {L.rename_blocked(name, nn)} já existe; renomeação abortada para não misturar históricos.")
             rename = nn
         if not changes and not rename:
             return h, (True, "Nada alterado.", False)
         if rename:
             # Para o coletor, move o diretório (mesmo filesystem: rename atômico, sem cópia), sobe de novo.
-            L.compose("stop", "collector", timeout=180)
-            src, dst = L.host_dir(name), L.host_dir(rename)
-            if os.path.isdir(src):
-                os.rename(src, dst)
-            else:
-                L.ensure_host_dir(rename)
+            with L.sync_lock() as got:
+                if not got:
+                    raise ValueError("Sincronização com o outro coletor em andamento; tente novamente em instantes.")
+                L.compose("stop", "collector", timeout=180)
+                L.rename_history(name, rename)
+            L.ensure_host_dir(rename)
             h["name"] = rename
             changes.append(f"name {name}->{rename}")
         h["updated_at"] = datetime.now().isoformat(timespec="seconds")
@@ -131,22 +131,33 @@ def op_remove(name):
 def op_purge(name, assume_yes=False):
     """Exclusão definitiva do histórico de um host que NÃO está cadastrado."""
     L.validate_name(name)
+    if L.is_peer(name):
+        raise ValueError(f"'{name}' é a cópia do outro coletor. Use: netflow-hosts purge {L.base_name(name)}")
     data = L.load_hosts()
     if L.find_host(data, name):
         raise ValueError(f"O host '{name}' ainda está cadastrado. Remova-o do cadastro antes (netflow-hosts remove {name}).")
-    d = L.host_dir(name)
-    if not os.path.isdir(d):
-        raise ValueError(f"Diretório {d} não existe.")
-    size, count = L.dir_usage(d)
-    print(f"ATENÇÃO: exclusão DEFINITIVA de {d}\n  Arquivos: {count}\n  Espaço a liberar: {L.human(size)}")
+    dirs = [L.host_dir(d) for d in (name, L.peer_name(name)) if os.path.isdir(L.host_dir(d))]
+    if not dirs:
+        raise ValueError(f"Diretório {L.host_dir(name)} não existe.")
+    usage = [L.dir_usage(d) for d in dirs]
+    size, count = sum(u[0] for u in usage), sum(u[1] for u in usage)
+    print(f"ATENÇÃO: exclusão DEFINITIVA de {' e '.join(dirs)}\n  Arquivos: {count}\n  Espaço a liberar: {L.human(size)}")
     if not assume_yes:
         typed = input(f"Digite o nome do host ('{name}') para confirmar: ").strip()
         if typed != name:
             print("Confirmação incorreta. Nada foi apagado.")
             return False
-    shutil.rmtree(d)
+    with L.sync_lock() as got:
+        if not got:
+            raise ValueError("Sincronização com o outro coletor em andamento; tente novamente em instantes.")
+        if L.ENV.get("PEER_ADDR"):
+            L.ignore_host(name)  # senão a próxima sincronização traria tudo de volta
+        for d in dirs:
+            shutil.rmtree(d)
     L.admin_log("purge", f"name={name} files={count} bytes={size}")
     print("Histórico apagado.")
+    if L.ENV.get("PEER_ADDR"):
+        print(f"O outro coletor ({L.ENV['PEER_ADDR']}) ainda guarda este histórico: execute o purge lá também.")
     return True
 
 
@@ -166,7 +177,7 @@ def op_import(path):
     parsed, errors = [], []
     for i, r in enumerate(rows, 1):
         try:
-            n = L.validate_name((r.get("name") or "").strip())
+            n = L.validate_new_name((r.get("name") or "").strip())
             ip = L.validate_ip(r.get("ip") or "")
             d = L.validate_desc(r.get("description") or "")
             if n in names:
@@ -198,6 +209,8 @@ def print_result(result):
     ok, msg, restarted = result
     if restarted:
         print("Coletor atualizado com sucesso." if ok else f"FALHA ao atualizar coletor: {msg}")
+        if ok and L.ENV.get("PEER_ADDR"):
+            print("O outro coletor recebe o cadastro em até 15 min (netflow-sync status).")
     elif msg:
         print(msg)
 
@@ -217,8 +230,7 @@ def cmd_list(_=None):
     print("-" * (wn + wi + 50))
     act = sum(1 for h in hosts if h.get("enabled"))
     print(f"\nTotal de hosts: {len(hosts)}\nAtivos: {act}\nInativos: {len(hosts) - act}\n")
-    orphans = [d for d in (os.listdir(L.DATA_DIR) if os.path.isdir(L.DATA_DIR) else [])
-               if os.path.isdir(L.host_dir(d)) and not L.find_host(data, d)]
+    orphans = L.orphan_hosts(data)
     if orphans:
         print("Históricos de hosts removidos do cadastro (preservados): " + ", ".join(sorted(orphans)) + "\n")
 
@@ -327,7 +339,7 @@ def cmd_storage(_=None):
             rows.append((d, size, count))
     w = max([4] + [len(r[0]) for r in rows]) + 2
     for d, size, count in rows:
-        print(f"  {d:<{w}} {L.human(size):>10}  {count:>7} arquivos")
+        print(f"  {d:<{w}} {L.human(size):>10}  {count:>7} arquivos{'  (cópia do outro coletor)' if L.is_peer(d) else ''}")
     print()
 
 
@@ -356,7 +368,7 @@ def interactive_add(name=None, ip=None, desc=None):
     data = L.load_hosts()
 
     def v_name(n):
-        n = L.validate_name(n.strip())
+        n = L.validate_new_name(n.strip())
         if L.find_host(data, n):
             raise ValueError(f"Já existe um host com o nome '{n}'.")
         return n
@@ -522,14 +534,14 @@ def h_purge(a):
     if not name:
         need_tty()
         data = L.load_hosts()
-        orphans = sorted(d for d in (os.listdir(L.DATA_DIR) if os.path.isdir(L.DATA_DIR) else [])
-                         if os.path.isdir(L.host_dir(d)) and not L.find_host(data, d))
+        orphans = L.orphan_hosts(data)
         if not orphans:
             print("Não há históricos de hosts removidos. (Remova o host do cadastro antes de apagar o histórico.)")
             return
         print("\nHistóricos de hosts removidos do cadastro:")
         for i, n in enumerate(orphans, 1):
-            size, count = L.dir_usage(L.host_dir(n))
+            usage = [L.dir_usage(L.host_dir(d)) for d in L.physical_dirs(n)]
+            size, count = sum(u[0] for u in usage), sum(u[1] for u in usage)
             print(f"  {i} - {n}  ({count} arquivos, {L.human(size)})")
         s = ask("Histórico a excluir (número ou nome)")
         name = orphans[int(s) - 1] if s.isdigit() and 1 <= int(s) <= len(orphans) else s

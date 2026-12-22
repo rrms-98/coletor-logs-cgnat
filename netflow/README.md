@@ -24,7 +24,7 @@ Estrutura:
 
 ```text
 /opt/netflow                      /srv/netflow
-├── Dockerfile                    ├── data/<host>/AAAA/MM/DD/HH/nfcapd.AAAAMMDDHHMM
+├── Dockerfile                    ├── data/<host>/AAAA/MM/DD/nfcapd.AAAAMMDDHHMM
 ├── docker-compose.yml            ├── backups/
 ├── .env                          └── archive/
 ├── config/hosts.json   (cadastro oficial)
@@ -43,6 +43,7 @@ Estrutura:
 | `COMPRESSION` | lz4 | lz4, zstd, lzo, bz2, none |
 | `DATA_DIR` / `BACKUP_DIR` | /srv/netflow/... | `BACKUP_DIR` deve ficar em outro disco/servidor |
 | `DISK_WARN_PCT` / `DISK_CRIT_PCT` | 80 / 90 | alertas de ocupação |
+| `PEER_ADDR` / `PEER_SSH_PORT` | vazio / 22 | outro coletor (preenchido por `install.sh --peer`) |
 | `STALE_MINUTES` | 90 | host ativo sem gravação há mais que isso = "sem dados recentes" |
 
 Após alterar porta, rotação ou compressão: `sudo netflow-hosts apply`.
@@ -91,14 +92,16 @@ que não mudam a lista (ex.: só a descrição) não reiniciam nada. Para cadast
 O container executa (gerado a partir do cadastro, nunca editado à mão):
 
 ```text
-nfcapd -p 2055 -t 3600 -S 2 -B 8388608 -z=lz4 \
+nfcapd -p 2055 -t 3600 -S 1 -B 8388608 -z=lz4 \
        -n a10-matriz,192.168.10.10,/data/a10-matriz \
        -n a10-filial01,192.168.10.20,/data/a10-filial01 ...
 ```
 
 - Somente o modo multi-fonte `-n` (nunca `-I`).
 - Pacotes de IPs não cadastrados/ativos são descartados pelo `nfcapd` e, antes, pelo nftables.
-- `-S 2` = subdiretórios `AAAA/MM/DD/HH`. `-t 3600` = arquivos por hora.
+- `-S 1` = uma pasta por dia (`AAAA/MM/DD`), com os 24 arquivos horários. `-t 3600` = arquivos por hora.
+  Instalações antigas usavam `-S 2` (pasta por hora): o `install.sh` detecta e migra os arquivos, o espelho do
+  backup (com `SHA256SUMS`) e o índice de lacunas para a pasta do dia, com o coletor parado (`scripts/migrate_layout.py`).
 - O `nfcapd` alinha a rotação ao relógio (intervalos múltiplos de 3600 s a partir da hora cheia):
   os arquivos se chamam `nfcapd.AAAAMMDDHH00`, onde o horário é o **início** do intervalo. Se o
   coletor reiniciar no meio da hora, o arquivo dessa hora continua sendo o mesmo slot.
@@ -215,6 +218,45 @@ sudo netflow-backup restore-config /srv/netflow/backups/config/config-AAAAMMDD-H
 Agendado diariamente às 04:30 (`netflow-backup.timer`), com prioridade de CPU/IO baixa. Aponte
 `BACKUP_DIR` para outro disco/NFS/servidor: backup no mesmo disco não protege contra perda do disco,
 e snapshot da VM não substitui backup independente.
+
+## Redundância (dois coletores)
+
+Os A10 enviam os logs para **dois coletores independentes**, ambos ativos. A cada 10 min cada um busca no
+outro, por SSH, os arquivos já finalizados e guarda em `data/<host>-peer`. `show` e `netflow-query` somam os dois
+diretórios sem repetir eventos: a consulta é feita em **qualquer um** dos servidores.
+
+**Instalação** (primeiro atualize o servidor existente com `bash install.sh`; depois, na VM nova):
+
+```bash
+bash install.sh --peer IP_DO_PRIMEIRO --peer-user USUARIO_SSH
+```
+
+O instalador pede a senha do usuário e a do root do primeiro servidor (só a do usuário, se ele usar sudo; sem
+`--peer-user`, conecta como root), instala o Docker se faltar, copia `.env`, cadastro e modelo do A10, ajusta o
+fuso, configura a sincronização nos dois sentidos e mostra o bloco do **segundo** monitor para colar em cada
+A10. O monitor existente **não** deve ser removido. Use outro host físico e outro storage para a segunda VM.
+
+```bash
+netflow-sync status                  # situação da redundância (também no netflow-diagnostics)
+netflow-sync run                     # sincronizar agora
+netflow-sync resolve local|par       # cadastro alterado nos dois lados ao mesmo tempo: qual vale
+netflow-sync unpair                  # desfazer o par (rodar nos dois)
+```
+
+- **Cadastro:** alterações feitas em um servidor chegam ao outro em até ~15 min. A espera é proposital: evita
+  reiniciar os dois coletores juntos. Se os dois forem alterados antes de sincronizar, nada é descartado: aparece
+  CONFLITO até o `resolve`.
+- **`purge`** apaga os dados e a cópia do par só no servidor em que é executado; repita no outro.
+- **Totais** (`--summary`, `--top-*`) usam o coletor com mais dados no período, pois o nfdump não elimina repetidos.
+- **Alertas** no syslog (`journalctl -t netflow`): par sem sincronizar há mais de 30 min, um coletor gravando
+  bem menos que o outro, retenção ou relógio diferentes.
+- **Segurança:** o usuário `netflow-sync` não tem senha nem privilégios; a chave só executa a leitura dos
+  arquivos e só é aceita a partir do IP do par. Se o `sshd_config` usa `AllowUsers`, inclua `netflow-sync`.
+- **Auditoria:** o `admin.log` do outro servidor é copiado para `logs/admin-peer.log`.
+- O `.env` não é sincronizado depois da instalação. Cada servidor precisa do **seu** `BACKUP_DIR`.
+- Redundância não substitui backup.
+
+Testes: `python3 tests/test_redundancia.py` (não precisa de Docker nem de SSH).
 
 ## Atualização
 

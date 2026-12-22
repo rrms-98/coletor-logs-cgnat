@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime
 
@@ -194,6 +195,15 @@ def validate_name(name):
     return name
 
 
+def validate_new_name(name):
+    """Nome para cadastro: reserva o sufixo das cópias do outro coletor."""
+    validate_name(name)
+    if is_peer(name) or len(name) > MAX_NEW_NAME:
+        raise ValueError(f"Nome inválido: máximo de {MAX_NEW_NAME} caracteres e não pode terminar em '{PEER_SUFFIX}' "
+                         "(reservado para a cópia do outro coletor).")
+    return name
+
+
 def validate_ip(ip):
     try:
         addr = ipaddress.ip_address(ip.strip())
@@ -254,10 +264,20 @@ def load_hosts():
     return data
 
 
-def save_hosts(data):
+def save_hosts(data, bump=True, extra_history=()):
+    """Grava o cadastro. Cada alteração recebe uma revisão nova com o histórico das anteriores: é assim que o
+    netflow-sync sabe qual dos dois servidores tem o cadastro mais novo (bump=False: cópia vinda do par)."""
+    if bump:
+        r = data.get("revision") or {}
+        hist = [*r.get("history", []), *extra_history, r.get("id", "")]
+        data["revision"] = {"id": uuid.uuid4().hex, "at": time.time(), "history": list(dict.fromkeys(hist))[-500:]}
     if os.path.exists(HOSTS_FILE):
         shutil.copy2(HOSTS_FILE, HOSTS_FILE + ".bak")
     atomic_write_json(HOSTS_FILE, data)
+    try:
+        os.chown(HOSTS_FILE, -1, int(ENV["NETFLOW_UID"]))  # leitura pelo usuário da sincronização
+    except OSError:
+        pass
 
 
 def find_host(data, name):
@@ -269,6 +289,152 @@ def find_host(data, name):
 
 def host_dir(name):
     return os.path.join(DATA_DIR, name)
+
+
+# ---------------------------------------------------------------- redundância (dois coletores)
+# DATA_DIR/<host>       o que ESTE servidor coletou
+# DATA_DIR/<host>-peer  cópia do que o OUTRO servidor coletou (netflow-sync)
+PEER_SUFFIX = "-peer"
+MAX_NEW_NAME = 63 - len(PEER_SUFFIX)
+SYNC_STATE = os.path.join(BASE, "cache", "sync.json")
+SYNC_LOCK = os.path.join(BASE, "config", ".sync.lock")
+SYNC_IGNORE = os.path.join(BASE, "config", "sync-ignore.json")
+SYNC_LATE = 1800  # s sem sincronizar que já merecem aviso
+
+
+def is_peer(d):
+    return d.endswith(PEER_SUFFIX)
+
+
+def peer_name(name):
+    return name + PEER_SUFFIX
+
+
+def base_name(d):
+    return d[:-len(PEER_SUFFIX)] if is_peer(d) else d
+
+
+def data_dirs():
+    """Diretórios de dados existentes (próprios e cópias do par)."""
+    if not os.path.isdir(DATA_DIR):
+        return []
+    return sorted(d for d in os.listdir(DATA_DIR) if NAME_RE.match(d) and os.path.isdir(host_dir(d)))
+
+
+def logical_hosts(data):
+    """Equipamentos: cadastrados + os que só têm histórico (sem distinguir de qual coletor)."""
+    return sorted({h["name"] for h in data["hosts"]} | {base_name(d) for d in data_dirs()})
+
+
+def orphan_hosts(data):
+    """Históricos de equipamentos removidos do cadastro."""
+    reg = {h["name"] for h in data["hosts"]}
+    return [h for h in logical_hosts(data) if h not in reg]
+
+
+def physical_dirs(name):
+    """Diretórios a consultar para um equipamento: o próprio e, se existir, a cópia do par."""
+    p = peer_name(name)
+    return [name, p] if not is_peer(name) and os.path.isdir(host_dir(p)) else [name]
+
+
+def merge_records(rows, keyf):
+    """Junta registros dos dois coletores sem repetir. Cada registro tem '_col' (diretório de origem).
+
+    Um evento visto pelos dois conta uma vez; repetições dentro do MESMO coletor são mantidas (fica a maior
+    quantidade). keyf devolve None quando não há horário do equipamento para comparar: registro mantido."""
+    seen, emitted, out = {}, {}, []
+    for r in rows:
+        k = keyf(r)
+        if k is None:
+            out.append(r)
+            continue
+        c = (k, r["_col"])
+        seen[c] = seen.get(c, 0) + 1
+        if seen[c] > emitted.get(k, 0):
+            emitted[k] = seen[c]
+            out.append(r)
+    return out
+
+
+def valid_ts(s):
+    return bool(s) and s[:1].isdigit() and not s.startswith(("0000", "1970-01-01"))
+
+
+@contextmanager
+def sync_lock(wait=False):
+    """Trava da sincronização. Entrega True se obtida, False se ocupada (wait=False)."""
+    os.makedirs(os.path.dirname(SYNC_LOCK), exist_ok=True)
+    with open(SYNC_LOCK, "w") as lf:
+        try:
+            fcntl.flock(lf, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)
+
+
+def sync_state():
+    try:
+        with open(SYNC_STATE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_sync_state(st):
+    atomic_write_json(SYNC_STATE, st, mode=0o644)
+
+
+def sync_warning(st=None):
+    """Texto de aviso se os dados do outro coletor estão desatualizados; None se em dia ou sem par."""
+    if not ENV.get("PEER_ADDR"):
+        return None
+    st = sync_state() if st is None else st
+    ref = st.get("last_ok") or st.get("paired_at") or 0
+    if time.time() - ref <= SYNC_LATE:
+        return None
+    if not st.get("last_ok"):
+        return "os dados do outro coletor ainda não foram sincronizados"
+    return f"dados do outro coletor desatualizados desde {datetime.fromtimestamp(ref):%d/%m/%Y %H:%M}"
+
+
+def load_ignored(registered=()):
+    """Históricos apagados com purge: não copiar de novo do par. Voltar a cadastrar o nome cancela."""
+    try:
+        with open(SYNC_IGNORE, encoding="utf-8") as f:
+            names = set(json.load(f))
+    except (OSError, ValueError):
+        return set()
+    if names & set(registered):
+        names -= set(registered)
+        atomic_write_json(SYNC_IGNORE, sorted(names))
+    return names
+
+
+def ignore_host(name):
+    atomic_write_json(SYNC_IGNORE, sorted(load_ignored() | {name}))
+
+
+def rename_blocked(old, new):
+    """Diretório de destino que já existe e impede a renomeação (não misturar históricos), ou None."""
+    for d in (new, peer_name(new)):
+        if os.path.exists(host_dir(d)):
+            return host_dir(d)
+    return None
+
+
+def rename_history(old, new):
+    """Move os dados (próprios e do par) e o índice de lacunas. Chamar com o coletor parado."""
+    for o, n in ((old, new), (peer_name(old), peer_name(new))):
+        if os.path.isdir(host_dir(o)):
+            os.rename(host_dir(o), host_dir(n))
+        c = os.path.join(BASE, "cache", "gaps", "%s.json")
+        if os.path.exists(c % o):
+            os.replace(c % o, c % n)
 
 
 # ---------------------------------------------------------------- generated config

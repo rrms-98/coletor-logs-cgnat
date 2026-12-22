@@ -45,7 +45,7 @@ def main():
                 sys.exit(0)
             time.sleep(1)
 
-    args = ["nfcapd", "-p", str(int(cfg["port"])), "-t", str(int(cfg["rotation"])), "-S", "2",
+    args = ["nfcapd", "-p", str(int(cfg["port"])), "-t", str(int(cfg["rotation"])), "-S", "1",
             "-B", str(int(cfg.get("socket_buffer", 8388608)))]
     c = COMPRESS.get(str(cfg.get("compression", "lz4")).lower(), "-z=lz4")
     if c:
